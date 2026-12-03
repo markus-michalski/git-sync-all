@@ -106,7 +106,7 @@ log_debug() {
 }
 
 log_dry() {
-    echo -e "${YELLOW}[DRY-RUN]${NC} Would: $1" >&2
+    echo -e "${YELLOW}[DRY-RUN]${NC} Would: $(_safe_text "$1")" >&2
 }
 
 # Fatal error: print message and exit
@@ -117,9 +117,13 @@ die() {
 
 # ── Cleanup Trap ─────────────────────────────────────────────────────────────
 _gsa_cleanup() {
-    # Remove lock file
+    # Remove lock file, only while it still names this process
     if [[ -n "${GSA_LOCK_FILE:-}" && -f "$GSA_LOCK_FILE" ]]; then
-        rm -f "$GSA_LOCK_FILE"
+        local lock_owner=""
+        { lock_owner=$(<"$GSA_LOCK_FILE"); } 2>/dev/null || lock_owner=""
+        if [[ "$lock_owner" == "$$" ]]; then
+            rm -f "$GSA_LOCK_FILE"
+        fi
     fi
 
     # Remove temp files
@@ -151,49 +155,79 @@ check_dependencies() {
 }
 
 # ── Lock File ────────────────────────────────────────────────────────────────
-# Directory for the lock file: the runtime dir if the session provides one,
-# otherwise a private per-user state directory (never a shared directory).
+# One private per-user directory, the same for interactive and cron runs.
 _gsa_lock_dir() {
-    if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" ]]; then
-        echo "$XDG_RUNTIME_DIR"
-    else
-        echo "${XDG_STATE_HOME:-$HOME/.local/state}/git-sync-all"
-    fi
+    echo "${XDG_STATE_HOME:-$HOME/.local/state}/git-sync-all"
 }
 
+# Print the PID stored in a lock file, or nothing if it is missing or unreadable
+_gsa_lock_pid() {
+    local pid=""
+    { pid=$(<"$1"); } 2>/dev/null || pid=""
+    printf '%s' "$pid"
+}
+
+_gsa_pid_alive() {
+    [[ "$1" =~ ^[0-9]+$ ]] && kill -0 "$1" 2>/dev/null
+}
+
+# The lock is a hard link to a private file that already holds the PID, so it
+# appears atomically and complete. An existing lock of a dead process is removed
+# by one process at a time (the takeover directory), then everyone tries again.
 acquire_lock() {
-    local lock_dir lock_file pid=""
+    local lock_dir lock_file takeover tmp_file pid attempt
     lock_dir="$(_gsa_lock_dir)"
     if [[ ! -d "$lock_dir" ]]; then
         { mkdir -p "$lock_dir" && chmod 700 "$lock_dir"; } 2>/dev/null \
             || die "Cannot create lock directory: $lock_dir"
     fi
     lock_file="$lock_dir/git-sync-all.lock"
+    takeover="$lock_file.takeover"
+    tmp_file="$lock_file.$$"
 
     if [[ -L "$lock_file" ]]; then
         die "Lock path is a symbolic link: $lock_file. Remove it and try again."
     fi
 
-    if [[ -e "$lock_file" ]]; then
-        pid=$(<"$lock_file") || pid=""
-        if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
-            die "Another instance is running (PID $pid). Remove $lock_file if stale."
-        fi
-        log_warn "Removing stale lock file"
-        rm -f "$lock_file"
-    fi
-
-    # noclobber: create the file only if it does not exist yet
+    rm -f "$tmp_file"
     if ! (
         set -o noclobber
-        echo $$ >"$lock_file"
+        echo $$ >"$tmp_file"
     ) 2>/dev/null; then
-        die "Could not create lock file: $lock_file (another instance may have just started)"
+        die "Could not create lock file: $tmp_file"
     fi
 
-    # Only set after success, so the exit cleanup never removes another run's lock
-    GSA_LOCK_FILE="$lock_file"
-    log_debug "Lock acquired: $GSA_LOCK_FILE (PID $$)"
+    for attempt in {1..20}; do
+        if ln "$tmp_file" "$lock_file" 2>/dev/null; then
+            rm -f "$tmp_file"
+            # Only set after success, so the exit cleanup never removes another run's lock
+            GSA_LOCK_FILE="$lock_file"
+            log_debug "Lock acquired: $GSA_LOCK_FILE (PID $$)"
+            return 0
+        fi
+
+        pid="$(_gsa_lock_pid "$lock_file")"
+        if _gsa_pid_alive "$pid"; then
+            rm -f "$tmp_file"
+            die "Another instance is running (PID $pid). Remove $lock_file if stale."
+        fi
+
+        if mkdir "$takeover" 2>/dev/null; then
+            pid="$(_gsa_lock_pid "$lock_file")"
+            if ! _gsa_pid_alive "$pid"; then
+                if [[ -e "$lock_file" ]]; then
+                    log_warn "Removing stale lock file"
+                fi
+                rm -f "$lock_file"
+            fi
+            rmdir "$takeover"
+        else
+            sleep 0.1 2>/dev/null || sleep 1
+        fi
+    done
+
+    rm -f "$tmp_file"
+    die "Could not acquire lock: $lock_file (remove $takeover if no other instance is running)"
 }
 
 # ── Safe Text Output ─────────────────────────────────────────────────────────
@@ -205,6 +239,12 @@ _safe_text() {
     text="${text//\\/\\\\}"
     text="${text//[[:cntrl:]]/?}"
     printf '%s' "$text"
+}
+
+# Same for values printed with printf '%s', which needs no backslash escaping
+_strip_ctrl() {
+    local text="$1"
+    printf '%s' "${text//[[:cntrl:]]/?}"
 }
 
 # ── Environment Setup ────────────────────────────────────────────────────────

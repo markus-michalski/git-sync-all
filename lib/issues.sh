@@ -78,7 +78,7 @@ show_issues() {
         repo_path=$(_find_repo_path "$repo_name")
 
         if [[ -z "$repo_path" ]]; then
-            printf '%-35s %b%s%b\n' "$repo_name" "${YELLOW:-}" "not found" "${NC:-}" >&2
+            printf '%-35s %b%s%b\n' "$(_strip_ctrl "$repo_name")" "${YELLOW:-}" "not found" "${NC:-}" >&2
             ((skipped++))
             continue
         fi
@@ -88,7 +88,7 @@ show_issues() {
         gh_repo=$(_get_github_repo "$repo_path") || true
 
         if [[ -z "$gh_repo" ]]; then
-            printf '%-35s %b%s%b\n' "$repo_name" "${YELLOW:-}" "not on GitHub" "${NC:-}" >&2
+            printf '%-35s %b%s%b\n' "$(_strip_ctrl "$repo_name")" "${YELLOW:-}" "not on GitHub" "${NC:-}" >&2
             ((skipped++))
             continue
         fi
@@ -105,7 +105,7 @@ show_issues() {
         fi
 
         if [[ "$count" -gt 0 ]]; then
-            printf '%-35s %b%s%b\n' "$repo_name" "${RED:-}" "$count" "${NC:-}" >&2
+            printf '%-35s %b%s%b\n' "$(_strip_ctrl "$repo_name")" "${RED:-}" "$count" "${NC:-}" >&2
             ((repos_with_issues++))
             ((total_issues += count))
 
@@ -116,7 +116,7 @@ show_issues() {
                 done <<<"$issues_output"
             fi
         else
-            printf '%-35s %b%s%b\n' "$repo_name" "${GREEN:-}" "--" "${NC:-}" >&2
+            printf '%-35s %b%s%b\n' "$(_strip_ctrl "$repo_name")" "${GREEN:-}" "--" "${NC:-}" >&2
         fi
     done
 

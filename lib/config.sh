@@ -37,8 +37,10 @@ _resolve_config_path() {
 }
 
 # ── Config File Check ────────────────────────────────────────────────────────
-# The config file is shell code that gets sourced. Refuse files that someone
-# else owns or that every user on the machine may modify.
+# The config file is shell code that gets sourced, so only files you control
+# are loaded: owned by you (or root), not writable by everyone, and not in a
+# directory everyone may write to. Group-writable files are accepted except on
+# macOS, where all users share one group.
 # Skipped on Windows (Git Bash), where POSIX permissions carry no meaning.
 _check_config_file_safe() {
     local file="$1"
@@ -47,9 +49,11 @@ _check_config_file_safe() {
         msys* | cygwin* | win32*) return 0 ;;
     esac
 
-    local mode owner
-    mode=$(stat -L -c '%a' "$file" 2>/dev/null || stat -L -f '%Lp' "$file" 2>/dev/null) || return 0
-    owner=$(stat -L -c '%u' "$file" 2>/dev/null || stat -L -f '%u' "$file" 2>/dev/null) || return 0
+    local mode owner dir_mode
+    mode=$(stat -L -c '%a' "$file" 2>/dev/null || stat -L -f '%Lp' "$file" 2>/dev/null) \
+        || die "Config error: Cannot check permissions of $file. Refusing to load it."
+    owner=$(stat -L -c '%u' "$file" 2>/dev/null || stat -L -f '%u' "$file" 2>/dev/null) \
+        || die "Config error: Cannot check owner of $file. Refusing to load it."
 
     if [[ "$owner" != "$(id -u)" && "$owner" != "0" ]]; then
         die "Config error: $file is owned by another user (uid $owner). Refusing to load it."
@@ -57,6 +61,23 @@ _check_config_file_safe() {
 
     if ((8#$mode & 8#002)); then
         die "Config error: $file is writable by others (mode $mode). Fix with: chmod o-w \"$file\""
+    fi
+
+    case "${OSTYPE:-}" in
+        darwin*)
+            if ((8#$mode & 8#020)); then
+                die "Config error: $file is group-writable (mode $mode). Fix with: chmod g-w \"$file\""
+            fi
+            ;;
+    esac
+
+    local dir
+    dir="$(dirname "$file")"
+    dir_mode=$(stat -L -c '%a' "$dir" 2>/dev/null || stat -L -f '%Lp' "$dir" 2>/dev/null) \
+        || die "Config error: Cannot check permissions of directory $dir. Refusing to load $file."
+    # Writable by everyone and no sticky bit: anyone could replace the file
+    if (((8#$dir_mode & 8#1002) == 8#002)); then
+        die "Config error: directory $dir is writable by others (mode $dir_mode). Fix with: chmod o-w \"$dir\""
     fi
 }
 

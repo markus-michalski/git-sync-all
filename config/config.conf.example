@@ -65,7 +65,8 @@ SYNC_CONFLICT_STRATEGY="skip"
 # Set to false to commit everything.
 # SYNC_PROTECT_SECRETS=true
 
-# Additional file name patterns to keep out of automatic commits (colon-separated globs)
+# Additional file name patterns to keep out of automatic commits (colon-separated globs).
+# Patterns match the file name only (not the directory), ignoring letter case.
 # Example: "*.dump:*.sqlite"
 # SYNC_PROTECT_PATTERNS=""
 

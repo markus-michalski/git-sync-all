@@ -165,11 +165,11 @@ verify_inventory() {
     for repo in "${_verify_repos[@]}"; do
         if [[ -n "${existing_repos[$repo]+x}" ]]; then
             ((found++))
-            log_ok "  ${repo} → ${existing_repos[$repo]}"
+            log_ok "  $(_safe_text "$repo") → $(_safe_text "${existing_repos[$repo]}")"
         else
             ((missing++))
             missing_repos+=("$repo")
-            log_error "  ${repo} → NOT FOUND"
+            log_error "  $(_safe_text "$repo") → NOT FOUND"
         fi
     done
 
@@ -313,12 +313,12 @@ offer_cleanup_untracked() {
             case "${response,,}" in
                 y | yes)
                     rm -rf "$path"
-                    log_ok "  Removed: ${name}"
+                    log_ok "  Removed: $(_safe_text "$name")"
                     ((removed++))
                     break
                     ;;
                 n | no)
-                    log_info "  Kept: ${name}"
+                    log_info "  Kept: $(_safe_text "$name")"
                     ((kept++))
                     break
                     ;;

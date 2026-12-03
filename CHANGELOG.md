@@ -9,11 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `SYNC_PROTECT_SECRETS` and `SYNC_PROTECT_PATTERNS`: new files that look like credentials (`.env`, `*.pem`, `id_rsa`, ...) are left out of automatic commits
-- Config file check: a config file that is owned by another user or writable by everyone is not loaded
 
 ### Changed
-- The lock file now lives in the per-user state directory (`~/.local/state/git-sync-all`) when `XDG_RUNTIME_DIR` is not set, instead of `/tmp`
-- File, repository and path names are shown literally in prompts and lists
+- New files that look like credentials are no longer committed automatically by default. Set `SYNC_PROTECT_SECRETS=false` for the previous behaviour
+- A config file that is owned by another user, writable by everyone, or in a directory writable by everyone now stops the run instead of being loaded. Fix with `chmod o-w`
+- The lock file always lives in `${XDG_STATE_HOME:-~/.local/state}/git-sync-all` (created with mode 700), instead of `$XDG_RUNTIME_DIR` or `/tmp`, so interactive and cron runs use the same lock
+- File, repository and path names are shown literally in prompts, lists and the status table
 
 ### Deprecated
 - Nothing yet
@@ -23,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - A second instance that exits because another run is active no longer removes that run's lock file
+- Two instances that start at the same time can no longer both get the lock, also when an old lock file is left behind
 - A lock file that is a symbolic link or contains no valid PID is handled safely
 
 ### Security

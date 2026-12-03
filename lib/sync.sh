@@ -506,7 +506,7 @@ show_status() {
         # Users can use --verbose to include fetch
 
         printf "%-35s %-15s %-10s %-10s %-10s\n" \
-            "$name" "$branch" "$dirty" "$unpushed" "$unpulled" >&2
+            "$(_strip_ctrl "$name")" "$(_strip_ctrl "$branch")" "$dirty" "$unpushed" "$unpulled" >&2
     done
 
     echo "" >&2

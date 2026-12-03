@@ -134,8 +134,10 @@ count_unpulled() {
 # Matches on the file name only. Built-in patterns plus SYNC_PROTECT_PATTERNS
 # (colon-separated globs).
 _is_protected_file() {
-    local name
-    name="$(basename "$1")"
+    # File name without directories, lower case, no subprocess
+    local name="${1%/}"
+    name="${name##*/}"
+    name="${name,,}"
 
     case "$name" in
         *.example | *.sample | *.dist | *.template) return 1 ;;
@@ -145,9 +147,13 @@ _is_protected_file() {
             ;;
     esac
 
+    # Split on ":" without pathname expansion against the current directory
+    local -a patterns=()
     local pattern
-    local IFS=":"
-    for pattern in ${SYNC_PROTECT_PATTERNS:-}; do
+    IFS=':' read -r -a patterns <<<"${SYNC_PROTECT_PATTERNS:-}"
+    [[ ${#patterns[@]} -gt 0 ]] || return 1
+    for pattern in "${patterns[@]}"; do
+        pattern="${pattern,,}"
         [[ -n "$pattern" ]] || continue
         # shellcheck disable=SC2254
         case "$name" in $pattern) return 0 ;; esac
@@ -186,7 +192,7 @@ commit_changes() {
         git_cmd add "${add_args[@]}"
 
         if [[ "${DRY_RUN:-false}" != "true" ]] && git diff --cached --quiet; then
-            log_warn "  Nothing left to commit"
+            log_warn "  Nothing left to commit (protected files stay local; add them to .gitignore to silence this)"
             return 0
         fi
 

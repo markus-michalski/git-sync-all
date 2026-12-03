@@ -13,6 +13,7 @@ PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 source "$PROJECT_DIR/lib/core.sh"
 source "$PROJECT_DIR/lib/config.sh"
 source "$PROJECT_DIR/lib/git-ops.sh"
+source "$PROJECT_DIR/lib/sync.sh"
 source "$SCRIPT_DIR/test-helpers.sh"
 
 SYNC_VERBOSITY=0
@@ -33,23 +34,50 @@ _run_isolated() {
         bash -c "source '$PROJECT_DIR/lib/core.sh'; source '$PROJECT_DIR/lib/config.sh'; $snippet" 2>&1
 }
 
+# Print the permission bits of a path (GNU or BSD stat)
+_mode_of() {
+    stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"
+}
+
+_new_home() {
+    local dir
+    dir=$(mktemp -d)
+    _TEST_DIRS+=("$dir")
+    echo "$dir"
+}
+
+# A process id that is certainly not running
+_dead_pid() {
+    local pid
+    true &
+    pid=$!
+    wait "$pid"
+    echo "$pid"
+}
+
 echo "=== Safety Tests ==="
 
 # ── Lock file location ───────────────────────────────────────────────────────
 echo ""
 echo "-- lock file location --"
 
-home_dir=$(mktemp -d)
-_TEST_DIRS+=("$home_dir")
+home_dir=$(_new_home)
+expected_lock="$home_dir/.local/state/git-sync-all/git-sync-all.lock"
 
 # shellcheck disable=SC2016
 lock_path=$(_run_isolated "$home_dir" 'acquire_lock; echo "$GSA_LOCK_FILE"' | tail -1)
-assert_eq "$home_dir/.local/state/git-sync-all/git-sync-all.lock" "$lock_path" \
+assert_eq "$expected_lock" "$lock_path" \
     "lock lives in the per-user state directory, not /tmp" || true
+
+# shellcheck disable=SC2016
+runtime_path=$(env -u XDG_STATE_HOME HOME="$home_dir" XDG_RUNTIME_DIR="$home_dir" \
+    bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock; echo \"\$GSA_LOCK_FILE\"" 2>&1 | tail -1)
+assert_eq "$expected_lock" "$runtime_path" \
+    "lock location does not depend on XDG_RUNTIME_DIR" || true
 
 if [[ "$_posix_perms" == "true" ]]; then
     # shellcheck disable=SC2016
-    dir_mode=$(_run_isolated "$home_dir" 'acquire_lock; stat -c %a "$(dirname "$GSA_LOCK_FILE")"' | tail -1)
+    dir_mode=$(_run_isolated "$home_dir" 'acquire_lock; stat -c %a "$(dirname "$GSA_LOCK_FILE")" 2>/dev/null || stat -f %Lp "$(dirname "$GSA_LOCK_FILE")"' | tail -1)
     assert_eq "700" "$dir_mode" "lock directory is private (700)" || true
 fi
 
@@ -57,12 +85,11 @@ fi
 echo ""
 echo "-- lock file: running instance --"
 
-home_dir=$(mktemp -d)
-_TEST_DIRS+=("$home_dir")
+home_dir=$(_new_home)
 lock_file="$home_dir/.local/state/git-sync-all/git-sync-all.lock"
 
 env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME HOME="$home_dir" \
-    bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock; sleep 10" >/dev/null 2>&1 &
+    bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock; sleep 5 & wait \$!" >/dev/null 2>&1 &
 holder_pid=$!
 
 for _ in $(seq 1 50); do
@@ -77,33 +104,40 @@ assert_ne "0" "$second_rc" "second instance is refused" || true
 assert_contains "$second_out" "Another instance" "refusal message names the cause" || true
 assert_eq "yes" "$([[ -s "$lock_file" ]] && echo yes || echo no)" \
     "refused instance leaves the running instance's lock in place" || true
+assert_eq "$holder_pid" "$(cat "$lock_file")" \
+    "lock still names the running instance" || true
 
 kill "$holder_pid" 2>/dev/null || true
 wait "$holder_pid" 2>/dev/null || true
+assert_eq "no" "$([[ -e "$lock_file" ]] && echo yes || echo no)" \
+    "lock is removed when the owner exits" || true
 
 # ── Lock file: stale and invalid content ─────────────────────────────────────
 echo ""
 echo "-- lock file: stale content --"
 
-home_dir=$(mktemp -d)
-_TEST_DIRS+=("$home_dir")
+home_dir=$(_new_home)
 mkdir -p "$home_dir/.local/state/git-sync-all"
-echo "not-a-pid" >"$home_dir/.local/state/git-sync-all/git-sync-all.lock"
+lock_file="$home_dir/.local/state/git-sync-all/git-sync-all.lock"
 
-stale_rc=0
-_run_isolated "$home_dir" 'acquire_lock' >/dev/null || stale_rc=$?
-assert_eq "0" "$stale_rc" "non-numeric lock content counts as stale" || true
+for stale_content in "not-a-pid" "" "$(_dead_pid)"; do
+    printf '%s\n' "$stale_content" >"$lock_file"
+    # shellcheck disable=SC2016
+    stale_out=$(_run_isolated "$home_dir" 'acquire_lock; cat "$GSA_LOCK_FILE"; echo "$$"') || true
+    assert_eq "$(echo "$stale_out" | tail -2 | head -1)" "$(echo "$stale_out" | tail -1)" \
+        "stale lock ('${stale_content}') is replaced by the new owner's PID" || true
+done
 
 # ── Lock file: symbolic link ─────────────────────────────────────────────────
 echo ""
 echo "-- lock file: symbolic link --"
 
-home_dir=$(mktemp -d)
-_TEST_DIRS+=("$home_dir")
+home_dir=$(_new_home)
 mkdir -p "$home_dir/.local/state/git-sync-all"
 echo "keep me" >"$home_dir/victim.txt"
+link_path="$home_dir/.local/state/git-sync-all/git-sync-all.lock"
 
-if ln -s "$home_dir/victim.txt" "$home_dir/.local/state/git-sync-all/git-sync-all.lock" 2>/dev/null; then
+if ln -s "$home_dir/victim.txt" "$link_path" 2>/dev/null && [[ -L "$link_path" ]]; then
     link_rc=0
     _run_isolated "$home_dir" 'acquire_lock' >/dev/null || link_rc=$?
     assert_ne "0" "$link_rc" "lock path that is a symbolic link is refused" || true
@@ -112,29 +146,95 @@ else
     echo "  SKIP symbolic links not available"
 fi
 
+# ── Lock file: parallel start ────────────────────────────────────────────────
+echo ""
+echo "-- lock file: parallel start --"
+
+for round in fresh stale; do
+    home_dir=$(_new_home)
+    if [[ "$round" == "stale" ]]; then
+        mkdir -p "$home_dir/.local/state/git-sync-all"
+        _dead_pid >"$home_dir/.local/state/git-sync-all/git-sync-all.lock"
+    fi
+
+    pids=()
+    for i in 1 2 3 4 5 6 7 8; do
+        env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME HOME="$home_dir" \
+            bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock; echo WIN; sleep 1" \
+            >"$home_dir/out.$i" 2>&1 &
+        pids+=($!)
+    done
+    wait "${pids[@]}" 2>/dev/null || true
+
+    winners=$(cat "$home_dir"/out.* | grep -c '^WIN$' || true)
+    assert_eq "1" "$winners" "exactly one of 8 parallel starts gets the lock ($round lock)" || true
+done
+
 # ── Config file checks ───────────────────────────────────────────────────────
 echo ""
 echo "-- config file permissions --"
 
 if [[ "$_posix_perms" == "true" ]]; then
-    home_dir=$(mktemp -d)
-    _TEST_DIRS+=("$home_dir")
+    home_dir=$(_new_home)
     mkdir -p "$home_dir/repos"
     printf 'SYNC_BASE_DIRS="%s/repos"\nSYNC_SCAN_DEPTH=4\n' "$home_dir" >"$home_dir/config.conf"
+    load_snippet="load_config '$home_dir/config.conf'; echo \"depth=\$SYNC_SCAN_DEPTH\""
 
     chmod 600 "$home_dir/config.conf"
-    ok_out=$(_run_isolated "$home_dir" "load_config '$home_dir/config.conf'; echo \"depth=\$SYNC_SCAN_DEPTH\"" | tail -1)
+    ok_out=$(_run_isolated "$home_dir" "$load_snippet" | tail -1)
     assert_eq "depth=4" "$ok_out" "private config file is loaded" || true
 
-    chmod 664 "$home_dir/config.conf"
-    grp_out=$(_run_isolated "$home_dir" "load_config '$home_dir/config.conf'; echo \"depth=\$SYNC_SCAN_DEPTH\"" | tail -1)
-    assert_eq "depth=4" "$grp_out" "group-writable config file is still loaded (private user groups)" || true
+    case "${OSTYPE:-}" in
+        darwin*) ;;
+        *)
+            chmod 664 "$home_dir/config.conf"
+            grp_out=$(_run_isolated "$home_dir" "$load_snippet" | tail -1)
+            assert_eq "depth=4" "$grp_out" "group-writable config file is loaded (private user groups)" || true
+            ;;
+    esac
 
     chmod 666 "$home_dir/config.conf"
     bad_rc=0
     bad_out=$(_run_isolated "$home_dir" "load_config '$home_dir/config.conf'") || bad_rc=$?
     assert_ne "0" "$bad_rc" "world-writable config file is refused" || true
     assert_contains "$bad_out" "writable by others" "refusal explains how to fix it" || true
+
+    # Directory that anyone may write to (no sticky bit)
+    chmod 600 "$home_dir/config.conf"
+    mkdir -p "$home_dir/shared"
+    chmod 777 "$home_dir/shared"
+    cp "$home_dir/config.conf" "$home_dir/shared/config.conf"
+    chmod 600 "$home_dir/shared/config.conf"
+    dir_rc=0
+    dir_out=$(_run_isolated "$home_dir" "load_config '$home_dir/shared/config.conf'") || dir_rc=$?
+    assert_ne "0" "$dir_rc" "config in a directory writable by others is refused" || true
+    assert_contains "$dir_out" "directory" "refusal names the directory" || true
+
+    # Owner checks, with a stubbed stat so no root is needed
+    stub_other='stat() { case "$*" in *%u*) echo 12345 ;; *) echo 600 ;; esac; }'
+    other_rc=0
+    other_out=$(_run_isolated "$home_dir" "$stub_other; load_config '$home_dir/config.conf'") || other_rc=$?
+    assert_ne "0" "$other_rc" "config owned by another user is refused" || true
+    assert_contains "$other_out" "owned by another user" "refusal names the owner problem" || true
+
+    stub_root='stat() { case "$*" in *%u*) echo 0 ;; *) echo 600 ;; esac; }'
+    root_out=$(_run_isolated "$home_dir" "$stub_root; load_config '$home_dir/config.conf'; echo \"depth=\$SYNC_SCAN_DEPTH\"" | tail -1)
+    assert_eq "depth=4" "$root_out" "config owned by root is loaded" || true
+
+    stub_fail='stat() { return 1; }'
+    fail_rc=0
+    fail_out=$(_run_isolated "$home_dir" "$stub_fail; load_config '$home_dir/config.conf'") || fail_rc=$?
+    assert_ne "0" "$fail_rc" "config is not loaded when its permissions cannot be read" || true
+    assert_contains "$fail_out" "Cannot check" "refusal explains the cause" || true
+
+    # Switch for protected files is validated
+    chmod 600 "$home_dir/config.conf"
+    printf 'SYNC_BASE_DIRS="%s/repos"\nSYNC_PROTECT_SECRETS=yes\n' "$home_dir" >"$home_dir/bad.conf"
+    chmod 600 "$home_dir/bad.conf"
+    val_rc=0
+    val_out=$(_run_isolated "$home_dir" "load_config '$home_dir/bad.conf'") || val_rc=$?
+    assert_ne "0" "$val_rc" "invalid SYNC_PROTECT_SECRETS value is rejected" || true
+    assert_contains "$val_out" "SYNC_PROTECT_SECRETS" "message names the setting" || true
 else
     echo "  SKIP POSIX permissions not available"
 fi
@@ -151,6 +251,12 @@ raw=$(_safe_text $'a\033[31mb')
 assert_eq "a?[31mb" "$raw" "raw control characters are replaced" || true
 
 assert_eq "plain name-1.0" "$(_safe_text 'plain name-1.0')" "ordinary text is unchanged" || true
+
+dry_out=$(DRY_RUN=true log_dry 'git add \033[31mx' 2>&1)
+has_escape=no
+[[ "$dry_out" == *$'\033'* ]] && has_escape=yes
+assert_eq "no" "$has_escape" "dry-run output keeps names literal" || true
+assert_contains "$dry_out" '\033[31mx' "dry-run output shows the name as written" || true
 
 test_dir=$(mktemp -d)
 _TEST_DIRS+=("$test_dir")
@@ -172,8 +278,13 @@ _head_files() {
     git -C "$1" show --name-only --pretty=format: HEAD | sort | tr '\n' ' '
 }
 
+_in_head() {
+    [[ " $(_head_files "$1")" == *" $2 "* ]] && echo yes || echo no
+}
+
 SYNC_PROTECT_SECRETS=true
 SYNC_PROTECT_PATTERNS=""
+DRY_RUN=false
 
 test_dir=$(mktemp -d)
 _TEST_DIRS+=("$test_dir")
@@ -185,15 +296,35 @@ echo "SECRET=" >"$repo/.env.example"
 echo "k" >"$repo/server.pem"
 echo "k" >"$repo/id_rsa"
 
-DRY_RUN=false
 commit_changes "$repo" "test commit" "" >/dev/null 2>&1 || true
-committed=$(_head_files "$repo")
-assert_contains "$committed" "app.txt" "ordinary files are committed" || true
-assert_contains "$committed" ".env.example" "example env files are committed" || true
-assert_eq "no" "$([[ "$committed" == *".env "* ]] && echo yes || echo no)" ".env is not committed" || true
-assert_eq "no" "$([[ "$committed" == *"server.pem"* ]] && echo yes || echo no)" "key files are not committed" || true
-assert_eq "no" "$([[ "$committed" == *"id_rsa"* ]] && echo yes || echo no)" "private keys are not committed" || true
+assert_eq "yes" "$(_in_head "$repo" app.txt)" "ordinary files are committed" || true
+assert_eq "yes" "$(_in_head "$repo" .env.example)" "example env files are committed" || true
+assert_eq "no" "$(_in_head "$repo" .env)" ".env is not committed" || true
+assert_eq "no" "$(_in_head "$repo" server.pem)" "key files are not committed" || true
+assert_eq "no" "$(_in_head "$repo" id_rsa)" "private keys are not committed" || true
 assert_contains "$(git -C "$repo" status --porcelain)" "?? .env" "skipped files stay untouched on disk" || true
+
+# Odd names, nested paths, letter case
+test_dir=$(mktemp -d)
+_TEST_DIRS+=("$test_dir")
+create_single_mock_repo "$test_dir" "names" "clean"
+repo="$test_dir/names"
+mkdir -p "$repo/d/e" "$repo/sp ace"
+echo "k" >"$repo/-x.pem"
+echo "k" >"$repo/SERVER.KEY"
+echo "k" >"$repo/Id_Rsa"
+echo "k" >"$repo/d/e/.env"
+echo "k" >"$repo/sp ace/token.key"
+echo "k" >"$repo/a*.pem"
+echo "ok" >"$repo/d/readme.txt"
+commit_changes "$repo" "names" "" >/dev/null 2>&1 || true
+assert_eq "yes" "$(_in_head "$repo" d/readme.txt)" "names: ordinary nested file is committed" || true
+assert_eq "no" "$(_in_head "$repo" -x.pem)" "names: file name starting with a dash is protected" || true
+assert_eq "no" "$(_in_head "$repo" SERVER.KEY)" "names: upper case key file is protected" || true
+assert_eq "no" "$(_in_head "$repo" Id_Rsa)" "names: mixed case private key is protected" || true
+assert_eq "no" "$(_in_head "$repo" d/e/.env)" "names: nested .env is protected" || true
+assert_eq "no" "$(_in_head "$repo" "sp ace/token.key")" "names: name with a space is protected" || true
+assert_eq "no" "$(_in_head "$repo" 'a*.pem')" "names: name with a glob character is protected" || true
 
 # Only protected files pending: no commit is created, call succeeds
 test_dir=$(mktemp -d)
@@ -207,6 +338,32 @@ commit_changes "$repo" "test commit" "" >/dev/null 2>&1 || only_rc=$?
 assert_eq "0" "$only_rc" "nothing left to commit is not an error" || true
 assert_eq "$head_before" "$(git -C "$repo" rev-parse HEAD)" "no empty commit is created" || true
 
+# _do_commit reports what really happened
+SYNC_AUTO_CONFIRM=true
+do_out=$(SYNC_VERBOSITY=1 _do_commit "$repo" 2>&1) || true
+assert_contains "$do_out" "No commit created" "commit step says when nothing was committed" || true
+assert_eq "no" "$([[ "$do_out" == *"Changes committed"* ]] && echo yes || echo no)" \
+    "commit step does not claim a commit" || true
+
+echo "text" >"$repo/notes.txt"
+do_out=$(SYNC_VERBOSITY=1 _do_commit "$repo" 2>&1) || true
+assert_contains "$do_out" "Changes committed" "commit step reports a real commit" || true
+
+# Dry run: nothing changes, protected names are listed literally
+test_dir=$(mktemp -d)
+_TEST_DIRS+=("$test_dir")
+create_single_mock_repo "$test_dir" "dry" "clean"
+repo="$test_dir/dry"
+echo "SECRET=1" >"$repo/.env"
+echo "x" >"$repo/a.txt"
+head_before=$(git -C "$repo" rev-parse HEAD)
+dry_out=$(DRY_RUN=true commit_changes "$repo" "dry" "" 2>&1) || true
+assert_contains "$dry_out" ":(exclude,literal).env" "dry run lists the excluded file" || true
+assert_eq "$head_before" "$(git -C "$repo" rev-parse HEAD)" "dry run creates no commit" || true
+do_out=$(DRY_RUN=true SYNC_VERBOSITY=1 _do_commit "$repo" 2>&1) || true
+assert_contains "$do_out" "Changes committed" "dry run does not report 'No commit created'" || true
+SYNC_AUTO_CONFIRM=false
+
 # Already tracked files are not affected
 test_dir=$(mktemp -d)
 _TEST_DIRS+=("$test_dir")
@@ -217,20 +374,24 @@ git -C "$repo" add -f .env
 git -C "$repo" commit -m "tracked env" --quiet
 echo "A=2" >"$repo/.env"
 commit_changes "$repo" "update" "" >/dev/null 2>&1 || true
-assert_contains "$(_head_files "$repo")" ".env" "changes to already tracked files are committed" || true
+assert_eq "yes" "$(_in_head "$repo" .env)" "changes to already tracked files are committed" || true
 
-# Custom patterns
+# Custom patterns: several, matched in subdirectories, never expanded against the repo
 test_dir=$(mktemp -d)
 _TEST_DIRS+=("$test_dir")
 create_single_mock_repo "$test_dir" "custom" "clean"
 repo="$test_dir/custom"
-echo "d" >"$repo/db.dump"
+mkdir -p "$repo/sub"
+echo "d" >"$repo/root.dump"
+echo "d" >"$repo/sub/nested.dump"
+echo "d" >"$repo/sub/data.sqlite"
 echo "x" >"$repo/notes.txt"
-SYNC_PROTECT_PATTERNS="*.dump"
+SYNC_PROTECT_PATTERNS="*.dump:*.sqlite"
 commit_changes "$repo" "custom" "" >/dev/null 2>&1 || true
-custom_files=$(_head_files "$repo")
-assert_contains "$custom_files" "notes.txt" "custom patterns: other files are committed" || true
-assert_eq "no" "$([[ "$custom_files" == *"db.dump"* ]] && echo yes || echo no)" "custom patterns are honoured" || true
+assert_eq "yes" "$(_in_head "$repo" notes.txt)" "custom patterns: other files are committed" || true
+assert_eq "no" "$(_in_head "$repo" root.dump)" "custom patterns: top-level match is protected" || true
+assert_eq "no" "$(_in_head "$repo" sub/nested.dump)" "custom patterns: nested match is protected" || true
+assert_eq "no" "$(_in_head "$repo" sub/data.sqlite)" "custom patterns: second pattern is honoured" || true
 
 # Opt-out
 test_dir=$(mktemp -d)
@@ -241,7 +402,7 @@ echo "SECRET=1" >"$repo/.env"
 SYNC_PROTECT_PATTERNS=""
 SYNC_PROTECT_SECRETS=false
 commit_changes "$repo" "optout" "" >/dev/null 2>&1 || true
-assert_contains "$(_head_files "$repo")" ".env" "protection can be switched off" || true
+assert_eq "yes" "$(_in_head "$repo" .env)" "protection can be switched off" || true
 SYNC_PROTECT_SECRETS=true
 
 cleanup_all
