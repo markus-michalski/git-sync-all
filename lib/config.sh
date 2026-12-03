@@ -27,11 +27,37 @@ _set_defaults() {
     SYNC_CONFLICT_STRATEGY="${SYNC_CONFLICT_STRATEGY:-skip}"
     SYNC_INVENTORY_FILE="${SYNC_INVENTORY_FILE:-}"
     SYNC_VERIFY_GROUP="${SYNC_VERIFY_GROUP:-all}"
+    SYNC_PROTECT_SECRETS="${SYNC_PROTECT_SECRETS:-true}"
+    SYNC_PROTECT_PATTERNS="${SYNC_PROTECT_PATTERNS:-}"
 }
 
 # ── Config File Resolution ───────────────────────────────────────────────────
 _resolve_config_path() {
     echo "${XDG_CONFIG_HOME:-$HOME/.config}/git-sync-all/config.conf"
+}
+
+# ── Config File Check ────────────────────────────────────────────────────────
+# The config file is shell code that gets sourced. Refuse files that someone
+# else owns or that every user on the machine may modify.
+# Skipped on Windows (Git Bash), where POSIX permissions carry no meaning.
+_check_config_file_safe() {
+    local file="$1"
+
+    case "${OSTYPE:-}" in
+        msys* | cygwin* | win32*) return 0 ;;
+    esac
+
+    local mode owner
+    mode=$(stat -L -c '%a' "$file" 2>/dev/null || stat -L -f '%Lp' "$file" 2>/dev/null) || return 0
+    owner=$(stat -L -c '%u' "$file" 2>/dev/null || stat -L -f '%u' "$file" 2>/dev/null) || return 0
+
+    if [[ "$owner" != "$(id -u)" && "$owner" != "0" ]]; then
+        die "Config error: $file is owned by another user (uid $owner). Refusing to load it."
+    fi
+
+    if ((8#$mode & 8#002)); then
+        die "Config error: $file is writable by others (mode $mode). Fix with: chmod o-w \"$file\""
+    fi
 }
 
 # ── Load Config ──────────────────────────────────────────────────────────────
@@ -48,6 +74,7 @@ load_config() {
 
     # Source config if it exists (overrides defaults)
     if [[ -f "$config_file" ]]; then
+        _check_config_file_safe "$config_file"
         # shellcheck source=/dev/null
         source "$config_file"
         log_debug "Loaded config from $config_file"
@@ -90,6 +117,12 @@ validate_config() {
     case "${SYNC_CONFLICT_STRATEGY:-skip}" in
         skip | stash | commit) ;;
         *) die "Config error: SYNC_CONFLICT_STRATEGY must be 'skip', 'stash', or 'commit' (got: $SYNC_CONFLICT_STRATEGY)" ;;
+    esac
+
+    # Validate secret protection switch
+    case "${SYNC_PROTECT_SECRETS:-true}" in
+        true | false) ;;
+        *) die "Config error: SYNC_PROTECT_SECRETS must be 'true' or 'false' (got: $SYNC_PROTECT_SECRETS)" ;;
     esac
 
     log_debug "Config validated"

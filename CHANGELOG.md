@@ -8,10 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Nothing yet
+- `SYNC_PROTECT_SECRETS` and `SYNC_PROTECT_PATTERNS`: new files that look like credentials (`.env`, `*.pem`, `id_rsa`, ...) are left out of automatic commits
+- Config file check: a config file that is owned by another user or writable by everyone is not loaded
 
 ### Changed
-- Nothing yet
+- The lock file now lives in the per-user state directory (`~/.local/state/git-sync-all`) when `XDG_RUNTIME_DIR` is not set, instead of `/tmp`
+- File, repository and path names are shown literally in prompts and lists
 
 ### Deprecated
 - Nothing yet
@@ -20,7 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nothing yet
 
 ### Fixed
-- Nothing yet
+- A second instance that exits because another run is active no longer removes that run's lock file
+- A lock file that is a symbolic link or contains no valid PID is handled safely
 
 ### Security
 - Nothing yet

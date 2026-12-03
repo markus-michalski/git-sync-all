@@ -55,7 +55,7 @@ show_changed_files() {
         local changed_files
         changed_files=$(git status --porcelain | head -"$max_lines")
         while IFS= read -r line; do
-            echo -e "    ${YELLOW}${line}${NC}" >&2
+            echo -e "    ${YELLOW}$(_safe_text "$line")${NC}" >&2
         done <<<"$changed_files"
 
         local total
@@ -130,6 +130,42 @@ count_unpulled() {
 
 # ── Write Operations (respect dry-run) ──────────────────────────────────────
 
+# True if a new file looks like it holds credentials or private keys.
+# Matches on the file name only. Built-in patterns plus SYNC_PROTECT_PATTERNS
+# (colon-separated globs).
+_is_protected_file() {
+    local name
+    name="$(basename "$1")"
+
+    case "$name" in
+        *.example | *.sample | *.dist | *.template) return 1 ;;
+        .env | .env.* | *.pem | *.key | *.p12 | *.pfx | *.kdbx | .netrc | .pgpass | \
+            id_rsa | id_dsa | id_ecdsa | id_ed25519 | credentials.json)
+            return 0
+            ;;
+    esac
+
+    local pattern
+    local IFS=":"
+    for pattern in ${SYNC_PROTECT_PATTERNS:-}; do
+        [[ -n "$pattern" ]] || continue
+        # shellcheck disable=SC2254
+        case "$name" in $pattern) return 0 ;; esac
+    done
+
+    return 1
+}
+
+# Print the untracked files (NUL-separated) that must not be committed
+_list_protected_untracked() {
+    local file
+    while IFS= read -r -d '' file; do
+        if _is_protected_file "$file"; then
+            printf '%s\0' "$file"
+        fi
+    done < <(git ls-files --others --exclude-standard -z)
+}
+
 commit_changes() {
     local repo_path="$1"
     local commit_msg="$2"
@@ -138,7 +174,21 @@ commit_changes() {
     (
         cd "$repo_path" || return 1
 
-        git_cmd add -A
+        local -a add_args=(-A -- .)
+        if [[ "${SYNC_PROTECT_SECRETS:-true}" == "true" ]]; then
+            local protected
+            while IFS= read -r -d '' protected; do
+                add_args+=(":(exclude,literal)${protected}")
+                log_warn "  Not committing (looks like credentials): $(_safe_text "$protected")"
+            done < <(_list_protected_untracked)
+        fi
+
+        git_cmd add "${add_args[@]}"
+
+        if [[ "${DRY_RUN:-false}" != "true" ]] && git diff --cached --quiet; then
+            log_warn "  Nothing left to commit"
+            return 0
+        fi
 
         if [[ -n "$commit_body" ]]; then
             git_cmd commit -m "$commit_msg" -m "$commit_body"

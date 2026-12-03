@@ -151,22 +151,60 @@ check_dependencies() {
 }
 
 # ── Lock File ────────────────────────────────────────────────────────────────
-acquire_lock() {
-    GSA_LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/git-sync-all.lock"
+# Directory for the lock file: the runtime dir if the session provides one,
+# otherwise a private per-user state directory (never a shared directory).
+_gsa_lock_dir() {
+    if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" ]]; then
+        echo "$XDG_RUNTIME_DIR"
+    else
+        echo "${XDG_STATE_HOME:-$HOME/.local/state}/git-sync-all"
+    fi
+}
 
-    if [[ -f "$GSA_LOCK_FILE" ]]; then
-        local pid
-        pid=$(<"$GSA_LOCK_FILE")
-        if kill -0 "$pid" 2>/dev/null; then
-            die "Another instance is running (PID $pid). Remove $GSA_LOCK_FILE if stale."
-        else
-            log_warn "Removing stale lock file (PID $pid no longer running)"
-            rm -f "$GSA_LOCK_FILE"
-        fi
+acquire_lock() {
+    local lock_dir lock_file pid=""
+    lock_dir="$(_gsa_lock_dir)"
+    if [[ ! -d "$lock_dir" ]]; then
+        { mkdir -p "$lock_dir" && chmod 700 "$lock_dir"; } 2>/dev/null \
+            || die "Cannot create lock directory: $lock_dir"
+    fi
+    lock_file="$lock_dir/git-sync-all.lock"
+
+    if [[ -L "$lock_file" ]]; then
+        die "Lock path is a symbolic link: $lock_file. Remove it and try again."
     fi
 
-    echo $$ >"$GSA_LOCK_FILE"
+    if [[ -e "$lock_file" ]]; then
+        pid=$(<"$lock_file") || pid=""
+        if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+            die "Another instance is running (PID $pid). Remove $lock_file if stale."
+        fi
+        log_warn "Removing stale lock file"
+        rm -f "$lock_file"
+    fi
+
+    # noclobber: create the file only if it does not exist yet
+    if ! (
+        set -o noclobber
+        echo $$ >"$lock_file"
+    ) 2>/dev/null; then
+        die "Could not create lock file: $lock_file (another instance may have just started)"
+    fi
+
+    # Only set after success, so the exit cleanup never removes another run's lock
+    GSA_LOCK_FILE="$lock_file"
     log_debug "Lock acquired: $GSA_LOCK_FILE (PID $$)"
+}
+
+# ── Safe Text Output ─────────────────────────────────────────────────────────
+# Values from outside (file names, repo names, paths) are printed with
+# `echo -e`, which would turn text like \033 into real escape sequences.
+# Doubles backslashes and replaces control characters so the text stays literal.
+_safe_text() {
+    local text="$1"
+    text="${text//\\/\\\\}"
+    text="${text//[[:cntrl:]]/?}"
+    printf '%s' "$text"
 }
 
 # ── Environment Setup ────────────────────────────────────────────────────────

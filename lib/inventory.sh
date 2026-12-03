@@ -192,15 +192,15 @@ verify_inventory() {
         for m in "${missing_repos[@]}"; do
             if [[ -n "${_GSA_REPO_URLS[$m]+x}" ]]; then
                 # Repo has explicit clone URL
-                echo -e "  ${RED}${m}${NC}" >&2
-                echo -e "    git clone ${_GSA_REPO_URLS[$m]} ${first_base_dir}/${m}" >&2
+                echo -e "  ${RED}$(_safe_text "$m")${NC}" >&2
+                echo -e "    git clone $(_safe_text "${_GSA_REPO_URLS[$m]}") $(_safe_text "${first_base_dir}/${m}")" >&2
             elif [[ -n "$gh_user" ]]; then
                 # No URL → assume GitHub repo owned by user
-                echo -e "  ${RED}${m}${NC}" >&2
-                echo -e "    gh repo clone ${gh_user}/${m} ${first_base_dir}/${m}" >&2
+                echo -e "  ${RED}$(_safe_text "$m")${NC}" >&2
+                echo -e "    gh repo clone $(_safe_text "${gh_user}/${m}") $(_safe_text "${first_base_dir}/${m}")" >&2
             else
                 # No URL, no GitHub user → generic hint
-                echo -e "  ${RED}${m}${NC}" >&2
+                echo -e "  ${RED}$(_safe_text "$m")${NC}" >&2
             fi
         done
         echo "" >&2
@@ -284,7 +284,7 @@ offer_cleanup_untracked() {
     log_warn "${total} repo(s) on disk but NOT in inventory:"
     local path
     for path in "${_cleanup_repos[@]}"; do
-        echo -e "  ${YELLOW}$(basename "$path")${NC} → ${path}" >&2
+        echo -e "  ${YELLOW}$(_safe_text "$(basename "$path")")${NC} → $(_safe_text "$path")" >&2
     done
     echo "" >&2
 
@@ -307,7 +307,7 @@ offer_cleanup_untracked() {
 
         local response
         while true; do
-            echo -e -n "${YELLOW}Remove ${BOLD}${name}${NC}${YELLOW} from disk? (${path}) [y/n/q]: ${NC}" >&2
+            echo -e -n "${YELLOW}Remove ${BOLD}$(_safe_text "$name")${NC}${YELLOW} from disk? ($(_safe_text "$path")) [y/n/q]: ${NC}" >&2
             read -r response </dev/tty
 
             case "${response,,}" in
