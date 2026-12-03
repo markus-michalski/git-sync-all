@@ -71,13 +71,10 @@ _check_config_file_safe() {
             ;;
     esac
 
-    # The directory of the file as given, and the one of the real file when
-    # the path is a symbolic link
-    local dir target link hops=0
-    dir="$(dirname "$file")"
-    _check_config_dir_safe "$dir" "$file"
-
-    target="$file"
+    # The directory of the file as given, and of every link on the way to the
+    # real file when the path is a symbolic link
+    local target="$file" link hops=0
+    _check_config_dir_safe "$(dirname "$target")" "$file"
     while [[ -L "$target" && "$hops" -lt 20 ]]; do
         link="$(readlink "$target")"
         if [[ "$link" == /* ]]; then
@@ -85,11 +82,9 @@ _check_config_file_safe() {
         else
             target="$(dirname "$target")/$link"
         fi
+        _check_config_dir_safe "$(dirname "$target")" "$file"
         hops=$((hops + 1))
     done
-    if [[ "$target" != "$file" ]]; then
-        _check_config_dir_safe "$(dirname "$target")" "$file"
-    fi
 }
 
 # A directory that others can write to (without sticky bit) lets them replace
@@ -107,7 +102,8 @@ _check_config_dir_safe() {
 
     case "${OSTYPE:-}" in
         darwin*)
-            if ((8#$dir_mode & 8#020)); then
+            # Sticky directories (like /tmp) keep group members from replacing files
+            if (((8#$dir_mode & 8#1020) == 8#020)); then
                 die "Config error: directory $dir is group-writable (mode $dir_mode). Fix with: chmod g-w \"$dir\""
             fi
             ;;

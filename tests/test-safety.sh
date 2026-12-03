@@ -152,26 +152,35 @@ fi
 echo ""
 echo "-- lock file: parallel start --"
 
-for mode in fresh dead-pid empty-file; do
+for mode in fresh dead-pid empty-file dead-mutex dead-mutex-and-lock; do
     for round in 1 2 3; do
         home_dir=$(_new_home)
-        mkdir -p "$home_dir/.local/state/git-sync-all"
+        state_dir="$home_dir/.local/state/git-sync-all"
+        mkdir -p "$state_dir"
         case "$mode" in
-            dead-pid) _dead_pid >"$home_dir/.local/state/git-sync-all/git-sync-all.lock" ;;
-            empty-file) : >"$home_dir/.local/state/git-sync-all/git-sync-all.lock" ;;
+            dead-pid) _dead_pid >"$state_dir/git-sync-all.lock" ;;
+            empty-file) : >"$state_dir/git-sync-all.lock" ;;
+            dead-mutex | dead-mutex-and-lock)
+                mkdir "$state_dir/git-sync-all.lock.mutex"
+                _dead_pid >"$state_dir/git-sync-all.lock.mutex/pid"
+                [[ "$mode" == "dead-mutex-and-lock" ]] && _dead_pid >"$state_dir/git-sync-all.lock"
+                ;;
         esac
 
         # Every instance that gets the lock enters a section that only one may
         # be in at a time. A second one inside at the same moment is an overlap.
         # Late instances may legitimately get the lock after the first one has
-        # finished, so the number of winners is not fixed.
+        # finished, so the number of winners is not fixed. All instances wait
+        # for a start signal so that they run into the lock at the same moment.
         pids=()
         for i in $(seq 1 20); do
             env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME HOME="$home_dir" \
-                bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock; if mkdir '$home_dir/inside' 2>/dev/null; then echo WIN; sleep 0.3; rmdir '$home_dir/inside'; else echo OVERLAP; fi" \
+                bash -c "source '$PROJECT_DIR/lib/core.sh'; while [[ ! -e '$home_dir/go' ]]; do :; done; acquire_lock; if mkdir '$home_dir/inside' 2>/dev/null; then echo WIN; sleep 0.3; rmdir '$home_dir/inside'; else echo OVERLAP; fi" \
                 >"$home_dir/out.$i" 2>&1 &
             pids+=($!)
         done
+        sleep 0.5
+        touch "$home_dir/go"
         wait "${pids[@]}" 2>/dev/null || true
 
         overlaps=$(cat "$home_dir"/out.* | grep -c '^OVERLAP$' || true)
@@ -188,8 +197,11 @@ done
 home_dir=$(_new_home)
 mkdir -p "$home_dir/.local/state/git-sync-all/git-sync-all.lock"
 dirlock_rc=0
-_run_isolated "$home_dir" 'acquire_lock' >/dev/null || dirlock_rc=$?
+dirlock_out=$(_run_isolated "$home_dir" 'acquire_lock') || dirlock_rc=$?
 assert_ne "0" "$dirlock_rc" "lock path that is a directory is refused" || true
+assert_contains "$dirlock_out" "is a directory" "refusal names the directory" || true
+assert_eq "no" "$([[ "$dirlock_out" == *"stale"* ]] && echo yes || echo no)" \
+    "a directory is not treated as a stale lock" || true
 assert_eq "0" "$(find "$home_dir/.local/state/git-sync-all/git-sync-all.lock" -type f | wc -l | tr -d ' ')" \
     "nothing is created inside a directory at the lock path" || true
 
@@ -200,6 +212,14 @@ _dead_pid >"$home_dir/.local/state/git-sync-all/git-sync-all.lock.mutex/pid"
 mutex_rc=0
 _run_isolated "$home_dir" 'acquire_lock' >/dev/null || mutex_rc=$?
 assert_eq "0" "$mutex_rc" "mutex of a dead process is cleaned up" || true
+
+# A mutex without a pid file that is old enough is left over from a killed process
+home_dir=$(_new_home)
+mkdir -p "$home_dir/.local/state/git-sync-all/git-sync-all.lock.mutex"
+touch -t 200001010000 "$home_dir/.local/state/git-sync-all/git-sync-all.lock.mutex"
+nopid_rc=0
+_run_isolated "$home_dir" 'acquire_lock' >/dev/null || nopid_rc=$?
+assert_eq "0" "$nopid_rc" "old mutex without pid file is cleaned up" || true
 
 # ── Config file checks ───────────────────────────────────────────────────────
 echo ""
@@ -248,6 +268,30 @@ if [[ "$_posix_perms" == "true" ]]; then
         link_out=$(_run_isolated "$home_dir" "load_config '$home_dir/safe-dir/config.conf'") || link_rc=$?
         assert_ne "0" "$link_rc" "config behind a link into a writable directory is refused" || true
         assert_contains "$link_out" "$home_dir/shared" "refusal names the directory of the real file" || true
+    fi
+
+    # macOS rules, with a stubbed stat: file 600, directory mode given below
+    # shellcheck disable=SC2016  # the stub body is evaluated later, inside the isolated shell
+    mac_stub='stat() { local last="${*: -1}"; case "$*" in *%u*) id -u ;; *) if [[ "$last" == "'"$home_dir"'/config.conf" ]]; then echo 600; else echo "$DIR_MODE"; fi ;; esac; }'
+    mac_sticky_out=$(_run_isolated "$home_dir" "OSTYPE=darwin23; DIR_MODE=1777; $mac_stub; load_config '$home_dir/config.conf'; echo \"depth=\$SYNC_SCAN_DEPTH\"" | tail -1)
+    assert_eq "depth=4" "$mac_sticky_out" "macOS: sticky shared directory (1777) is accepted" || true
+
+    mac_group_rc=0
+    mac_group_out=$(_run_isolated "$home_dir" "OSTYPE=darwin23; DIR_MODE=0775; $mac_stub; load_config '$home_dir/config.conf'") || mac_group_rc=$?
+    assert_ne "0" "$mac_group_rc" "macOS: group-writable directory is refused" || true
+    assert_contains "$mac_group_out" "group-writable" "macOS: refusal names the cause" || true
+
+    # Every directory on the way through a chain of links is checked
+    mkdir -p "$home_dir/hop-open" "$home_dir/hop-end"
+    chmod 777 "$home_dir/hop-open"
+    chmod 700 "$home_dir/hop-end"
+    cp "$home_dir/config.conf" "$home_dir/hop-end/config.conf"
+    if ln -s "$home_dir/hop-end/config.conf" "$home_dir/hop-open/link2" 2>/dev/null \
+        && ln -s "$home_dir/hop-open/link2" "$home_dir/safe-dir/link1" 2>/dev/null; then
+        chain_rc=0
+        chain_out=$(_run_isolated "$home_dir" "load_config '$home_dir/safe-dir/link1'") || chain_rc=$?
+        assert_ne "0" "$chain_rc" "directory of a middle link in a chain is checked" || true
+        assert_contains "$chain_out" "$home_dir/hop-open" "refusal names the directory of the middle link" || true
     fi
 
     # Owner checks, with a stubbed stat so no root is needed

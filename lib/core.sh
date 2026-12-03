@@ -172,24 +172,48 @@ _gsa_pid_alive() {
 }
 
 # Short-lived mutex: a directory (mkdir is atomic everywhere) that holds the PID
-# of its owner. A mutex whose owner no longer runs is removed.
+# of its owner. A mutex whose owner no longer runs is removed (see
+# _gsa_mutex_reap).
 # $1 - mutex directory. Returns 0 when held, 1 after about 10 seconds.
 _gsa_mutex_lock() {
     local mutex="$1" attempt holder
     for attempt in {1..100}; do
         if mkdir "$mutex" 2>/dev/null; then
-            echo $$ >"$mutex/pid" 2>/dev/null || true
+            if ! echo $$ >"$mutex/pid" 2>/dev/null; then
+                rmdir "$mutex" 2>/dev/null || true
+                return 1
+            fi
             return 0
         fi
         holder="$(_gsa_lock_pid "$mutex/pid")"
-        if [[ -n "$holder" ]] && ! _gsa_pid_alive "$holder"; then
-            rm -f "$mutex/pid"
-            rmdir "$mutex" 2>/dev/null || true
-            continue
+        if [[ -n "$holder" ]]; then
+            _gsa_pid_alive "$holder" || _gsa_mutex_reap "$mutex" "$holder"
+        elif [[ -n "$(find "$mutex" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
+            # No pid file and older than a minute: its creator died before writing it
+            _gsa_mutex_reap "$mutex" ""
         fi
         sleep 0.1 2>/dev/null || sleep 1
     done
     return 1
+}
+
+# Remove a mutex whose owner is gone. Several waiters can see the same dead
+# owner, so reapers of one owner exclude each other through a guard directory
+# named after it, and the mutex is only removed if it still names that owner:
+# a mutex that someone else took in the meantime is left alone.
+# $1 - mutex directory, $2 - the dead owner's PID (empty: mutex without pid file)
+_gsa_mutex_reap() {
+    local mutex="$1" owner="$2" guard current
+    guard="$mutex.reap.${owner:-none}"
+    mkdir "$guard" 2>/dev/null || return 0
+    current="$(_gsa_lock_pid "$mutex/pid")"
+    if [[ "$current" == "$owner" ]]; then
+        if [[ -n "$owner" ]] || [[ -n "$(find "$mutex" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
+            rm -f "$mutex/pid"
+            rmdir "$mutex" 2>/dev/null || true
+        fi
+    fi
+    rmdir "$guard" 2>/dev/null || true
 }
 
 _gsa_mutex_unlock() {
@@ -217,7 +241,7 @@ acquire_lock() {
     fi
 
     if ! _gsa_mutex_lock "$mutex"; then
-        die "Could not lock $mutex. Remove it if no other instance is running."
+        die "Could not lock $mutex. Remove it (and $mutex.reap.*) if no other instance is running."
     fi
 
     pid="$(_gsa_lock_pid "$lock_file")"
