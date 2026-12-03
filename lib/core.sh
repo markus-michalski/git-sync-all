@@ -171,63 +171,79 @@ _gsa_pid_alive() {
     [[ "$1" =~ ^[0-9]+$ ]] && kill -0 "$1" 2>/dev/null
 }
 
-# The lock is a hard link to a private file that already holds the PID, so it
-# appears atomically and complete. An existing lock of a dead process is removed
-# by one process at a time (the takeover directory), then everyone tries again.
+# Short-lived mutex: a directory (mkdir is atomic everywhere) that holds the PID
+# of its owner. A mutex whose owner no longer runs is removed.
+# $1 - mutex directory. Returns 0 when held, 1 after about 10 seconds.
+_gsa_mutex_lock() {
+    local mutex="$1" attempt holder
+    for attempt in {1..100}; do
+        if mkdir "$mutex" 2>/dev/null; then
+            echo $$ >"$mutex/pid" 2>/dev/null || true
+            return 0
+        fi
+        holder="$(_gsa_lock_pid "$mutex/pid")"
+        if [[ -n "$holder" ]] && ! _gsa_pid_alive "$holder"; then
+            rm -f "$mutex/pid"
+            rmdir "$mutex" 2>/dev/null || true
+            continue
+        fi
+        sleep 0.1 2>/dev/null || sleep 1
+    done
+    return 1
+}
+
+_gsa_mutex_unlock() {
+    rm -f "$1/pid"
+    rmdir "$1" 2>/dev/null || true
+}
+
+# Everything that checks, removes or creates the lock file happens while holding
+# the mutex, so two starting instances can never both get the lock.
 acquire_lock() {
-    local lock_dir lock_file takeover tmp_file pid attempt
+    local lock_dir lock_file mutex pid
     lock_dir="$(_gsa_lock_dir)"
     if [[ ! -d "$lock_dir" ]]; then
         { mkdir -p "$lock_dir" && chmod 700 "$lock_dir"; } 2>/dev/null \
             || die "Cannot create lock directory: $lock_dir"
     fi
     lock_file="$lock_dir/git-sync-all.lock"
-    takeover="$lock_file.takeover"
-    tmp_file="$lock_file.$$"
+    mutex="$lock_file.mutex"
 
     if [[ -L "$lock_file" ]]; then
         die "Lock path is a symbolic link: $lock_file. Remove it and try again."
     fi
-
-    rm -f "$tmp_file"
-    if ! (
-        set -o noclobber
-        echo $$ >"$tmp_file"
-    ) 2>/dev/null; then
-        die "Could not create lock file: $tmp_file"
+    if [[ -d "$lock_file" ]]; then
+        die "Lock path is a directory: $lock_file. Remove it and try again."
     fi
 
-    for attempt in {1..20}; do
-        if ln "$tmp_file" "$lock_file" 2>/dev/null; then
-            rm -f "$tmp_file"
-            # Only set after success, so the exit cleanup never removes another run's lock
-            GSA_LOCK_FILE="$lock_file"
-            log_debug "Lock acquired: $GSA_LOCK_FILE (PID $$)"
-            return 0
-        fi
+    if ! _gsa_mutex_lock "$mutex"; then
+        die "Could not lock $mutex. Remove it if no other instance is running."
+    fi
 
-        pid="$(_gsa_lock_pid "$lock_file")"
-        if _gsa_pid_alive "$pid"; then
-            rm -f "$tmp_file"
-            die "Another instance is running (PID $pid). Remove $lock_file if stale."
-        fi
+    pid="$(_gsa_lock_pid "$lock_file")"
+    if _gsa_pid_alive "$pid"; then
+        _gsa_mutex_unlock "$mutex"
+        die "Another instance is running (PID $pid). Remove $lock_file if stale."
+    fi
 
-        if mkdir "$takeover" 2>/dev/null; then
-            pid="$(_gsa_lock_pid "$lock_file")"
-            if ! _gsa_pid_alive "$pid"; then
-                if [[ -e "$lock_file" ]]; then
-                    log_warn "Removing stale lock file"
-                fi
-                rm -f "$lock_file"
-            fi
-            rmdir "$takeover"
-        else
-            sleep 0.1 2>/dev/null || sleep 1
-        fi
-    done
+    if [[ -e "$lock_file" ]]; then
+        log_warn "Removing stale lock file"
+        rm -f "$lock_file"
+    fi
 
-    rm -f "$tmp_file"
-    die "Could not acquire lock: $lock_file (remove $takeover if no other instance is running)"
+    # noclobber: create the file only if it does not exist yet
+    if ! (
+        set -o noclobber
+        echo $$ >"$lock_file"
+    ) 2>/dev/null; then
+        _gsa_mutex_unlock "$mutex"
+        die "Could not create lock file: $lock_file"
+    fi
+    _gsa_mutex_unlock "$mutex"
+
+    # Only set after success, so the exit cleanup never removes another run's lock
+    GSA_LOCK_FILE="$lock_file"
+    log_debug "Lock acquired: $GSA_LOCK_FILE (PID $$)"
 }
 
 # ── Safe Text Output ─────────────────────────────────────────────────────────

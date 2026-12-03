@@ -14,6 +14,8 @@ source "$PROJECT_DIR/lib/core.sh"
 source "$PROJECT_DIR/lib/config.sh"
 source "$PROJECT_DIR/lib/git-ops.sh"
 source "$PROJECT_DIR/lib/sync.sh"
+source "$PROJECT_DIR/lib/inventory.sh"
+source "$PROJECT_DIR/lib/issues.sh"
 source "$SCRIPT_DIR/test-helpers.sh"
 
 SYNC_VERBOSITY=0
@@ -150,25 +152,54 @@ fi
 echo ""
 echo "-- lock file: parallel start --"
 
-for round in fresh stale; do
-    home_dir=$(_new_home)
-    if [[ "$round" == "stale" ]]; then
+for mode in fresh dead-pid empty-file; do
+    for round in 1 2 3; do
+        home_dir=$(_new_home)
         mkdir -p "$home_dir/.local/state/git-sync-all"
-        _dead_pid >"$home_dir/.local/state/git-sync-all/git-sync-all.lock"
-    fi
+        case "$mode" in
+            dead-pid) _dead_pid >"$home_dir/.local/state/git-sync-all/git-sync-all.lock" ;;
+            empty-file) : >"$home_dir/.local/state/git-sync-all/git-sync-all.lock" ;;
+        esac
 
-    pids=()
-    for i in 1 2 3 4 5 6 7 8; do
-        env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME HOME="$home_dir" \
-            bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock; echo WIN; sleep 1" \
-            >"$home_dir/out.$i" 2>&1 &
-        pids+=($!)
+        # Every instance that gets the lock enters a section that only one may
+        # be in at a time. A second one inside at the same moment is an overlap.
+        # Late instances may legitimately get the lock after the first one has
+        # finished, so the number of winners is not fixed.
+        pids=()
+        for i in $(seq 1 20); do
+            env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME HOME="$home_dir" \
+                bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock; if mkdir '$home_dir/inside' 2>/dev/null; then echo WIN; sleep 0.3; rmdir '$home_dir/inside'; else echo OVERLAP; fi" \
+                >"$home_dir/out.$i" 2>&1 &
+            pids+=($!)
+        done
+        wait "${pids[@]}" 2>/dev/null || true
+
+        overlaps=$(cat "$home_dir"/out.* | grep -c '^OVERLAP$' || true)
+        winners=$(cat "$home_dir"/out.* | grep -c '^WIN$' || true)
+        if [[ "$overlaps" != "0" || "$winners" -lt 1 ]]; then
+            assert_eq "0 overlaps, at least 1 winner" "$overlaps overlaps, $winners winners" \
+                "parallel starts never overlap ($mode, round $round)" || true
+        fi
     done
-    wait "${pids[@]}" 2>/dev/null || true
-
-    winners=$(cat "$home_dir"/out.* | grep -c '^WIN$' || true)
-    assert_eq "1" "$winners" "exactly one of 8 parallel starts gets the lock ($round lock)" || true
+    assert_eq "ok" "ok" "3 rounds of 20 parallel starts without overlap ($mode)" || true
 done
+
+# Lock path is a directory: refused, nothing is placed inside it
+home_dir=$(_new_home)
+mkdir -p "$home_dir/.local/state/git-sync-all/git-sync-all.lock"
+dirlock_rc=0
+_run_isolated "$home_dir" 'acquire_lock' >/dev/null || dirlock_rc=$?
+assert_ne "0" "$dirlock_rc" "lock path that is a directory is refused" || true
+assert_eq "0" "$(find "$home_dir/.local/state/git-sync-all/git-sync-all.lock" -type f | wc -l | tr -d ' ')" \
+    "nothing is created inside a directory at the lock path" || true
+
+# A mutex left behind by a process that no longer exists does not block
+home_dir=$(_new_home)
+mkdir -p "$home_dir/.local/state/git-sync-all/git-sync-all.lock.mutex"
+_dead_pid >"$home_dir/.local/state/git-sync-all/git-sync-all.lock.mutex/pid"
+mutex_rc=0
+_run_isolated "$home_dir" 'acquire_lock' >/dev/null || mutex_rc=$?
+assert_eq "0" "$mutex_rc" "mutex of a dead process is cleaned up" || true
 
 # ── Config file checks ───────────────────────────────────────────────────────
 echo ""
@@ -209,6 +240,15 @@ if [[ "$_posix_perms" == "true" ]]; then
     dir_out=$(_run_isolated "$home_dir" "load_config '$home_dir/shared/config.conf'") || dir_rc=$?
     assert_ne "0" "$dir_rc" "config in a directory writable by others is refused" || true
     assert_contains "$dir_out" "directory" "refusal names the directory" || true
+
+    # Config reached through a symbolic link into a directory writable by others
+    mkdir -p "$home_dir/safe-dir"
+    if ln -s "$home_dir/shared/config.conf" "$home_dir/safe-dir/config.conf" 2>/dev/null; then
+        link_rc=0
+        link_out=$(_run_isolated "$home_dir" "load_config '$home_dir/safe-dir/config.conf'") || link_rc=$?
+        assert_ne "0" "$link_rc" "config behind a link into a writable directory is refused" || true
+        assert_contains "$link_out" "$home_dir/shared" "refusal names the directory of the real file" || true
+    fi
 
     # Owner checks, with a stubbed stat so no root is needed
     stub_other='stat() { case "$*" in *%u*) echo 12345 ;; *) echo 600 ;; esac; }'
@@ -269,6 +309,45 @@ if touch "$test_dir/odd-names/$(printf 'a\033[31mb')" 2>/dev/null; then
 else
     echo "  SKIP file names with control characters not supported"
 fi
+
+# Names with control characters in the lists and tables
+_has_esc() {
+    [[ "$1" == *$'\033'* ]] && echo yes || echo no
+}
+
+odd_name=$'odd\033[31mname'
+test_dir=$(mktemp -d)
+_TEST_DIRS+=("$test_dir")
+
+if create_single_mock_repo "$test_dir" "$odd_name" "dirty" 2>/dev/null; then
+    status_repos=("$test_dir/$odd_name")
+    status_out=$(show_status status_repos 2>&1) || true
+    assert_contains "$status_out" "odd?[31mname" "status table shows the name with control characters replaced" || true
+    assert_eq "no" "$(_has_esc "$status_out")" "status table contains no escape characters" || true
+else
+    echo "  SKIP file names with control characters not supported"
+fi
+
+verify_repos=("$odd_name")
+SYNC_BASE_DIRS="$test_dir/none"
+mkdir -p "$SYNC_BASE_DIRS"
+SYNC_SCAN_DEPTH=2
+SYNC_GITHUB_USER="tester"
+verify_out=$(SYNC_VERBOSITY=1 verify_inventory verify_repos 2>&1) || true
+assert_contains "$verify_out" "odd?[31mname" "verify output shows the name with control characters replaced" || true
+assert_eq "no" "$(_has_esc "$verify_out")" "verify output contains no escape characters" || true
+
+untracked=("$test_dir/$odd_name" '/tmp/x\033[31my')
+cleanup_out=$(SYNC_VERBOSITY=1 offer_cleanup_untracked untracked 2>&1 </dev/null) || true
+assert_eq "no" "$(_has_esc "$cleanup_out")" "cleanup list contains no escape characters" || true
+assert_contains "$cleanup_out" '/tmp/x\033[31my' "cleanup list shows backslashes literally" || true
+
+gh() { return 0; }
+issue_repos=("$odd_name")
+issues_out=$(show_issues issue_repos 2>&1) || true
+assert_contains "$issues_out" "odd?[31mname" "issues table shows the name with control characters replaced" || true
+assert_eq "no" "$(_has_esc "$issues_out")" "issues table contains no escape characters" || true
+unset -f gh
 
 # ── Protected file patterns ──────────────────────────────────────────────────
 echo ""

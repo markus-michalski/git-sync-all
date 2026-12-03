@@ -49,7 +49,7 @@ _check_config_file_safe() {
         msys* | cygwin* | win32*) return 0 ;;
     esac
 
-    local mode owner dir_mode
+    local mode owner
     mode=$(stat -L -c '%a' "$file" 2>/dev/null || stat -L -f '%Lp' "$file" 2>/dev/null) \
         || die "Config error: Cannot check permissions of $file. Refusing to load it."
     owner=$(stat -L -c '%u' "$file" 2>/dev/null || stat -L -f '%u' "$file" 2>/dev/null) \
@@ -71,14 +71,47 @@ _check_config_file_safe() {
             ;;
     esac
 
-    local dir
+    # The directory of the file as given, and the one of the real file when
+    # the path is a symbolic link
+    local dir target link hops=0
     dir="$(dirname "$file")"
-    dir_mode=$(stat -L -c '%a' "$dir" 2>/dev/null || stat -L -f '%Lp' "$dir" 2>/dev/null) \
+    _check_config_dir_safe "$dir" "$file"
+
+    target="$file"
+    while [[ -L "$target" && "$hops" -lt 20 ]]; do
+        link="$(readlink "$target")"
+        if [[ "$link" == /* ]]; then
+            target="$link"
+        else
+            target="$(dirname "$target")/$link"
+        fi
+        hops=$((hops + 1))
+    done
+    if [[ "$target" != "$file" ]]; then
+        _check_config_dir_safe "$(dirname "$target")" "$file"
+    fi
+}
+
+# A directory that others can write to (without sticky bit) lets them replace
+# the config file; on macOS a group-writable directory does too.
+_check_config_dir_safe() {
+    local dir="$1" file="$2" dir_mode
+
+    # BSD stat: %Mp%Lp includes the sticky bit, %Lp alone does not
+    dir_mode=$(stat -L -c '%a' "$dir" 2>/dev/null || stat -L -f '%Mp%Lp' "$dir" 2>/dev/null) \
         || die "Config error: Cannot check permissions of directory $dir. Refusing to load $file."
-    # Writable by everyone and no sticky bit: anyone could replace the file
+
     if (((8#$dir_mode & 8#1002) == 8#002)); then
         die "Config error: directory $dir is writable by others (mode $dir_mode). Fix with: chmod o-w \"$dir\""
     fi
+
+    case "${OSTYPE:-}" in
+        darwin*)
+            if ((8#$dir_mode & 8#020)); then
+                die "Config error: directory $dir is group-writable (mode $dir_mode). Fix with: chmod g-w \"$dir\""
+            fi
+            ;;
+    esac
 }
 
 # ── Load Config ──────────────────────────────────────────────────────────────
