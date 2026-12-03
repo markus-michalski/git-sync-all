@@ -205,7 +205,15 @@ _gsa_mutex_lock() {
 _gsa_mutex_reap() {
     local mutex="$1" owner="$2" guard current
     guard="$mutex.reap.${owner:-none}"
-    mkdir "$guard" 2>/dev/null || return 0
+    if ! mkdir "$guard" 2>/dev/null; then
+        # A guard older than a minute belongs to a reaper that died. Moving it
+        # aside is atomic, so only one waiter clears it; the next attempt retries.
+        if [[ -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]] \
+            && mv "$guard" "$guard.stale.$$" 2>/dev/null; then
+            rmdir "$guard.stale.$$" 2>/dev/null || true
+        fi
+        return 0
+    fi
     current="$(_gsa_lock_pid "$mutex/pid")"
     if [[ "$current" == "$owner" ]]; then
         if [[ -n "$owner" ]] || [[ -n "$(find "$mutex" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then

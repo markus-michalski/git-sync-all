@@ -221,6 +221,17 @@ nopid_rc=0
 _run_isolated "$home_dir" 'acquire_lock' >/dev/null || nopid_rc=$?
 assert_eq "0" "$nopid_rc" "old mutex without pid file is cleaned up" || true
 
+# A reap guard left by a killed reaper does not block the lock for good
+home_dir=$(_new_home)
+state_dir="$home_dir/.local/state/git-sync-all"
+dead=$(_dead_pid)
+mkdir -p "$state_dir/git-sync-all.lock.mutex" "$state_dir/git-sync-all.lock.mutex.reap.$dead"
+echo "$dead" >"$state_dir/git-sync-all.lock.mutex/pid"
+touch -t 200001010000 "$state_dir/git-sync-all.lock.mutex.reap.$dead"
+guard_rc=0
+_run_isolated "$home_dir" 'acquire_lock' >/dev/null || guard_rc=$?
+assert_eq "0" "$guard_rc" "old reap guard of a dead reaper is cleaned up" || true
+
 # ── Config file checks ───────────────────────────────────────────────────────
 echo ""
 echo "-- config file permissions --"
