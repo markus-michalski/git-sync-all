@@ -197,6 +197,11 @@ for mode in fresh dead-pid empty-file dead-mutex dead-mutex-and-lock; do
         overlaps=$(cat "$home_dir"/out.* | grep -c '^OVERLAP$' || true)
         winners=$(cat "$home_dir"/out.* | grep -c '^WIN$' || true)
         if [[ "$overlaps" != "0" || "$winners" -lt 1 ]]; then
+            echo "  --- instance output ($mode, round $round) ---"
+            for f in "$home_dir"/out.*; do
+                printf '  %s: %s\n' "${f##*/}" "$(tr '\n' ' ' <"$f")"
+            done
+            find "$state_dir" -mindepth 1 | sed 's/^/  /'
             assert_eq "0 overlaps, at least 1 winner" "$overlaps overlaps, $winners winners" \
                 "parallel starts never overlap ($mode, round $round)" || true
         fi
