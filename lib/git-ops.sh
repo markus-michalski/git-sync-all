@@ -247,7 +247,8 @@ sync_tags() {
 
     (
         cd "$repo_path" || return 1
-        git_cmd fetch --tags --prune-tags "$remote" 2>/dev/null
+        # stderr is left to propagate so the caller can surface the reason.
+        git_cmd fetch --tags --prune-tags "$remote"
     )
 }
 
@@ -261,7 +262,10 @@ fetch_remote() {
         cd "$repo_path" || return 1
         local branch
         branch=$(git rev-parse --abbrev-ref HEAD)
-        git fetch "$remote" "$branch" --quiet 2>/dev/null
+        # Raw git (not git_cmd): a fetch only updates remote-tracking refs, so it
+        # runs even in dry-run to assess state. stderr is left to propagate so the
+        # caller can surface the reason when it fails.
+        git fetch "$remote" "$branch" --quiet
     )
 }
 

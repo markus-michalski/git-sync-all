@@ -275,11 +275,16 @@ sync_repository() {
 
     log_info "${BOLD}$(_safe_text "$repo_name")${NC} ($(_safe_text "$branch"))"
 
-    # Sync tags first (if enabled)
+    # Sync tags first (if enabled). Non-critical: a failure is a warning and does
+    # not fail the repo, but its reason is surfaced instead of hidden at debug.
     if [[ "${SYNC_TAGS:-true}" == "true" ]]; then
-        if ! sync_tags "$repo_path" >/dev/null 2>/dev/null; then
-            log_debug "  Tag sync failed (non-critical)"
+        local tags_stderr
+        tags_stderr=$(mktemp)
+        if ! sync_tags "$repo_path" >/dev/null 2>"$tags_stderr"; then
+            log_warn "  Tag sync failed (non-critical)"
+            [[ -s "$tags_stderr" ]] && sed 's/^/    /' "$tags_stderr" >&2
         fi
+        rm -f "$tags_stderr"
     fi
 
     local did_something=false
@@ -294,9 +299,29 @@ sync_repository() {
     fi
 
     if [[ "${NO_PULL:-false}" != "true" ]]; then
-        fetch_remote "$repo_path" 2>/dev/null || true
-        if has_unpulled_commits_local "$repo_path"; then
-            has_remote=true
+        local fetch_stderr
+        fetch_stderr=$(mktemp)
+        if fetch_remote "$repo_path" >/dev/null 2>"$fetch_stderr"; then
+            rm -f "$fetch_stderr"
+            if has_unpulled_commits_local "$repo_path"; then
+                has_remote=true
+            fi
+        elif [[ "${DRY_RUN:-false}" == "true" ]]; then
+            # In dry-run a fetch may fail against a remote we are only previewing;
+            # that must not fail the run.
+            log_debug "  Fetch failed (dry-run, ignored)"
+            [[ -s "$fetch_stderr" ]] && sed 's/^/    /' "$fetch_stderr" >&2
+            rm -f "$fetch_stderr"
+        else
+            # A failed fetch leaves a stale state; do not fall through and treat
+            # the repo as up to date. Report it as failed with the reason, exactly
+            # like a pull failure.
+            log_error "  Fetch failed"
+            [[ -s "$fetch_stderr" ]] && sed 's/^/    /' "$fetch_stderr" >&2
+            rm -f "$fetch_stderr"
+            echo "failed"
+            echo "" >&2
+            return 0
         fi
     fi
 
@@ -441,11 +466,16 @@ sync_repository() {
             log_info "  ${unpushed_count} unpushed commit(s)"
 
             log_info "  Pushing to remote..."
-            if push_commits "$repo_path" >/dev/null 2>/dev/null; then
+            local push_stderr
+            push_stderr=$(mktemp)
+            if push_commits "$repo_path" >/dev/null 2>"$push_stderr"; then
+                rm -f "$push_stderr"
                 log_ok "  Pushed successfully"
                 did_something=true
             else
                 log_error "  Push failed"
+                [[ -s "$push_stderr" ]] && sed 's/^/    /' "$push_stderr" >&2
+                rm -f "$push_stderr"
                 echo "failed"
                 echo "" >&2
                 return 0
