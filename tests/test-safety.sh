@@ -226,7 +226,7 @@ for lockmode in flock dir; do
             pids=()
             for i in $(seq 1 "$starts"); do
                 env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME -u GSA_NO_FLOCK "${nf_env[@]}" HOME="$home_dir" \
-                    bash -c "source '$PROJECT_DIR/lib/core.sh'; ${start_wait//@HOME@/$home_dir} acquire_lock; if mkdir '$home_dir/inside' 2>/dev/null; then echo WIN; sleep 0.3; rmdir '$home_dir/inside'; else echo OVERLAP; fi" \
+                    bash -c "source '$PROJECT_DIR/lib/core.sh'; ${start_wait//@HOME@/$home_dir} acquire_lock; if ( set -C; : >'$home_dir/inside' ) 2>/dev/null; then echo WIN; sleep 0.3; rm -f '$home_dir/inside'; else echo OVERLAP; fi" \
                     >"$home_dir/out.$i" 2>&1 &
                 pids+=($!)
             done
@@ -244,6 +244,22 @@ for lockmode in flock dir; do
         assert_eq "ok" "ok" "$rounds rounds of $starts parallel starts without overlap ($lockmode, $mode)" || true
     done
 done
+
+# flock variant with a flock that only knows -n (BusyBox): still works
+if command -v flock >/dev/null 2>&1; then
+    home_dir=$(_new_home)
+    busybox_rc=0
+    env -u GSA_NO_FLOCK HOME="$home_dir" bash -c "source '$PROJECT_DIR/lib/core.sh'; flock() { [[ \"\$1\" == -n ]] || { echo \"flock: invalid option -- \$1\" >&2; return 1; }; command flock \"\$@\"; }; acquire_lock" >/dev/null 2>&1 || busybox_rc=$?
+    assert_eq "0" "$busybox_rc" "flock without -w (BusyBox) is supported" || true
+
+    # The lock file of the mutex cannot be opened: clear message, no waiting
+    home_dir=$(_new_home)
+    mkdir -p "$home_dir/.local/state/git-sync-all/git-sync-all.lock.mutex.flock"
+    open_rc=0
+    open_out=$(env -u GSA_NO_FLOCK HOME="$home_dir" bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock" 2>&1) || open_rc=$?
+    assert_ne "0" "$open_rc" "unopenable mutex file is refused" || true
+    assert_contains "$open_out" "Cannot open" "message names the cause" || true
+fi
 
 # flock variant: a second instance is refused while the first runs, and a
 # killed instance leaves nothing that blocks the next start

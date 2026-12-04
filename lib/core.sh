@@ -174,23 +174,30 @@ _gsa_pid_alive() {
 # Short-lived mutex around the checks on the lock file. Where flock(1) exists
 # (Linux) the kernel does the work and drops the lock when the process ends,
 # so nothing can be left behind. Elsewhere a directory serves as the mutex.
-# GSA_NO_FLOCK=1 forces the directory variant.
+# Only `flock -n` is used, the one option every flock (util-linux, BusyBox,
+# Homebrew) has. mkdir is not exclusive on every Linux kernel, so a directory
+# is never used where flock exists.
+# GSA_NO_FLOCK=1 forces the directory variant; it exists for the tests only.
 _GSA_FLOCK_FD=""
 _gsa_flock_usable() {
     [[ -z "${GSA_NO_FLOCK:-}" ]] && command -v flock >/dev/null 2>&1
 }
 
-# $1 - mutex path. Returns 0 when held, 1 after about 10 seconds.
+# $1 - mutex path. Returns 0 when held, 1 after about 10 seconds, 2 if the
+# lock file cannot be opened.
 _gsa_mutex_lock() {
     if _gsa_flock_usable; then
-        local fd
-        { exec {fd}>>"$1.flock"; } 2>/dev/null || return 1
-        if ! flock -w 10 "$fd" 2>/dev/null; then
-            exec {fd}>&-
-            return 1
-        fi
-        _GSA_FLOCK_FD="$fd"
-        return 0
+        local fd attempt
+        { exec {fd}>>"$1.flock"; } 2>/dev/null || return 2
+        for attempt in {1..100}; do
+            if flock -n "$fd" 2>/dev/null; then
+                _GSA_FLOCK_FD="$fd"
+                return 0
+            fi
+            sleep 0.1 2>/dev/null || sleep 1
+        done
+        exec {fd}>&-
+        return 1
     fi
     _gsa_dir_mutex_lock "$1"
 }
@@ -335,7 +342,14 @@ acquire_lock() {
         die "Lock path is a directory: $lock_file. Remove it and try again."
     fi
 
-    if ! _gsa_mutex_lock "$mutex"; then
+    local mutex_rc=0
+    _gsa_mutex_lock "$mutex" || mutex_rc=$?
+    if [[ "$mutex_rc" -eq 2 ]]; then
+        die "Cannot open $mutex.flock. Check the permissions of $lock_dir."
+    elif [[ "$mutex_rc" -ne 0 ]]; then
+        if [[ -n "$_GSA_FLOCK_FD" ]] || _gsa_flock_usable; then
+            die "Could not lock $mutex.flock within 10 seconds. Another instance is probably starting; try again."
+        fi
         die "Could not lock $mutex within 10 seconds. If no other instance is running, remove it (and $mutex.reap.*)."
     fi
 
