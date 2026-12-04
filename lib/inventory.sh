@@ -261,6 +261,48 @@ find_untracked_repos() {
     log_debug "Found ${#_untracked_result[@]} untracked repos"
 }
 
+# ── Describe Unsaved Work in a Repo ────────────────────────────────────────
+# Echoes a human-readable summary of unsaved work (uncommitted changes,
+# unpushed commits, stashes) for a path, or an empty string if there is none.
+# A non-empty result means "deleting this would destroy work".
+#
+# A plain directory that is not a git repo has no unsaved work and is treated
+# as safe (empty result) — it may be offered for removal as before.
+#
+# Args:
+#   $1 - repo path
+_cleanup_unsaved_summary() {
+    local path="$1"
+
+    # Guard: a non-git directory cannot hold git work.
+    if ! git -C "$path" rev-parse --git-dir >/dev/null 2>&1; then
+        return 0
+    fi
+
+    local -a parts=()
+
+    if has_uncommitted_changes "$path"; then
+        parts+=("$(count_dirty_files "$path") uncommitted file(s)")
+    fi
+
+    if has_unpushed_commits "$path"; then
+        parts+=("$(count_unpushed "$path") unpushed commit(s)")
+    fi
+
+    local stash_count
+    stash_count=$(git -C "$path" stash list 2>/dev/null | wc -l)
+    if [[ "$stash_count" -gt 0 ]]; then
+        parts+=("${stash_count} stash(es)")
+    fi
+
+    if [[ ${#parts[@]} -eq 0 ]]; then
+        return 0
+    fi
+
+    local IFS=", "
+    echo "${parts[*]}"
+}
+
 # ── Offer Cleanup of Untracked Repos ──────────────────────────────────────
 # Lists untracked repos and asks user whether to remove each one.
 # Always requires explicit confirmation per repo (--yes is ignored for safety).
@@ -305,6 +347,13 @@ offer_cleanup_untracked() {
             continue
         fi
 
+        # Detect unsaved work so a mistaken 'y' cannot silently destroy it.
+        local unsaved
+        unsaved="$(_cleanup_unsaved_summary "$path")"
+        if [[ -n "$unsaved" ]]; then
+            log_warn "  ${name} has UNSAVED WORK: $(_safe_text "$unsaved")"
+        fi
+
         local response
         while true; do
             echo -e -n "${YELLOW}Remove ${BOLD}$(_safe_text "$name")${NC}${YELLOW} from disk? ($(_safe_text "$path")) [y/n/q]: ${NC}" >&2
@@ -315,6 +364,20 @@ offer_cleanup_untracked() {
 
             case "${response,,}" in
                 y | yes)
+                    # Repos with unsaved work need a second, explicit,
+                    # default-No confirmation — the work may exist nowhere else.
+                    if [[ -n "$unsaved" ]]; then
+                        echo -e -n "${RED}${BOLD}$(_safe_text "$name")${NC}${RED} has unsaved work ($(_safe_text "$unsaved")) that exists nowhere else. Delete anyway? [y/N]: ${NC}" >&2
+                        local confirm
+                        if ! read -r confirm; then
+                            confirm=n
+                        fi
+                        if [[ "${confirm,,}" != "y" && "${confirm,,}" != "yes" ]]; then
+                            log_info "  Kept (unsaved work): $(_safe_text "$name")"
+                            kept=$((kept + 1))
+                            break
+                        fi
+                    fi
                     rm -rf "$path"
                     log_ok "  Removed: $(_safe_text "$name")"
                     removed=$((removed + 1))
