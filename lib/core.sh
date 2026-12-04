@@ -118,9 +118,11 @@ die() {
 # ── Interactive Input ────────────────────────────────────────────────────────
 # Prompts read from a real terminal in normal use. Setting GSA_PROMPT_INPUT to
 # a file both marks the run interactive and feeds the keystrokes, so the prompt
-# code can be exercised in tests without a controlling terminal. Each prompt
-# opens the file anew, so the seam drives one prompt per run (quit or skip at
-# the first one); it is a test seam and not a user setting.
+# code can be exercised in tests without a controlling terminal. Most prompts
+# open the file anew, so they get one answer per run (quit or skip at the first
+# one); offer_cleanup_untracked puts the redirect on its loop over the repos and
+# reads one answer per repository from a single open. It is a test seam and not
+# a user setting.
 _gsa_prompt_input() { printf '%s' "${GSA_PROMPT_INPUT:-/dev/tty}"; }
 _gsa_interactive() { [[ -n "${GSA_PROMPT_INPUT:-}" || -t 0 ]]; }
 
