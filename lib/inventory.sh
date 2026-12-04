@@ -305,14 +305,14 @@ _cleanup_unsaved_summary() {
 
     # Ignored files are mostly regenerable (node_modules, vendor, build output).
     # Only those that look like credentials count: a git-ignored .env or key is
-    # stored nowhere else.
+    # stored nowhere else. Ignored files are listed one by one, because status
+    # shows a fully ignored directory (certs/) as a single entry.
     local ignored_secrets=0 entry
     while IFS= read -r -d '' entry; do
-        [[ "$entry" == '!! '* ]] || continue
-        if _is_protected_file "${entry#'!! '}"; then
+        if _is_protected_file "$entry"; then
             ignored_secrets=$((ignored_secrets + 1))
         fi
-    done < <(git -C "$path" status --porcelain -z --ignored 2>/dev/null)
+    done < <(git -C "$path" ls-files -z --others --ignored --exclude-standard 2>/dev/null)
     if [[ "$ignored_secrets" -gt 0 ]]; then
         parts+=("${ignored_secrets} ignored credential file(s)")
     fi

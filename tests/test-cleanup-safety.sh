@@ -238,6 +238,25 @@ test_ignored_file_needs_second_confirm() {
 }
 test_ignored_file_needs_second_confirm
 
+# ── (j1) a credential inside an ignored DIRECTORY needs the 2nd confirmation ─
+test_credential_in_ignored_dir_needs_second_confirm() {
+    local test_dir
+    test_dir=$(mktemp -d)
+    _TEST_DIRS+=("$test_dir")
+    create_single_mock_repo "$test_dir" "ignored-dir" "clean"
+    printf 'certs/\nconfig/local/\n' >>"$test_dir/ignored-dir/.git/info/exclude"
+    mkdir -p "$test_dir/ignored-dir/certs" "$test_dir/ignored-dir/config/local"
+    echo "key" >"$test_dir/ignored-dir/certs/server.key"
+    _assert_needs_second_confirm "key in an ignored directory" "$test_dir/ignored-dir"
+
+    create_single_mock_repo "$test_dir" "ignored-nested" "clean"
+    printf 'config/local/\n' >>"$test_dir/ignored-nested/.git/info/exclude"
+    mkdir -p "$test_dir/ignored-nested/config/local"
+    echo "SECRET=1" >"$test_dir/ignored-nested/config/local/.env"
+    _assert_needs_second_confirm ".env in a nested ignored directory" "$test_dir/ignored-nested"
+}
+test_credential_in_ignored_dir_needs_second_confirm
+
 # ── (j2) ignored, regenerable files do not trigger the second prompt ─────────
 test_ignored_build_output_single_confirm() {
     local test_dir input_file stats

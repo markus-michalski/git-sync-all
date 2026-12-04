@@ -209,6 +209,12 @@ else
 fi
 git -C "$test_dir/ssh-config" config --unset core.sshCommand
 
+# A quoted OpenSSH path with spaces (common on Windows) is still OpenSSH.
+GIT_SSH_COMMAND='"C:/Program Files/OpenSSH/ssh.exe" -i key'
+env_out="$(_gsa_net env </dev/null)"
+unset GIT_SSH_COMMAND
+assert_contains "$env_out" "ssh.exe\" -i key -o BatchMode=yes" "a quoted OpenSSH path with spaces is extended" || true
+
 # GIT_SSH (plink and the like): the ssh command is left alone.
 env_out="$(GIT_SSH=/opt/plink _gsa_net env </dev/null)"
 assert_contains "$env_out" "GIT_TERMINAL_PROMPT=0" "git still never prompts when GIT_SSH is set" || true

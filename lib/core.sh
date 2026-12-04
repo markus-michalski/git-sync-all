@@ -176,9 +176,21 @@ _gsa_timeout_bin() {
 # anything else (plink and the like do not know -o).
 _gsa_ssh_batch() {
     local cmd="$1" first
-    first="${cmd%% *}"
+    # First word of the command; a quoted path may contain spaces
+    case "$cmd" in
+        \"*)
+            first="${cmd#\"}"
+            first="${first%%\"*}"
+            ;;
+        \'*)
+            first="${cmd#\'}"
+            first="${first%%\'*}"
+            ;;
+        *) first="${cmd%% *}" ;;
+    esac
     first="${first##*/}"
     first="${first##*\\}"
+    # Wrappers (env VAR=x ssh) and other clients deliberately get no BatchMode.
     case "${first,,}" in
         ssh | ssh.exe) echo "$cmd -o BatchMode=yes" ;;
     esac

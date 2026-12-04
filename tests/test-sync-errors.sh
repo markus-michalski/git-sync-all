@@ -135,6 +135,8 @@ assert_eq "$(git -C "$test_dir/renamed-push" rev-parse HEAD)" \
 
 # An upstream on another remote than SYNC_REMOTE is not fetched (no failure).
 _create_mock_repo "$test_dir/other-remote" "clean"
+# The upstream remote is unreachable: a fetch against it would fail the repo.
+git -C "$test_dir/other-remote" remote set-url origin /nonexistent/path.git
 SYNC_REMOTE="elsewhere"
 _sync_capture "$test_dir/other-remote"
 SYNC_REMOTE="origin"
