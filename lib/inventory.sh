@@ -266,7 +266,8 @@ find_untracked_repos() {
 # if there is none. A non-empty result means "deleting this would destroy work".
 # Counted: uncommitted files, commits that exist on no remote (on any local
 # branch, with or without an upstream, also in a repo without a remote), stashes,
-# and ignored files (a git-ignored .env is not stored anywhere else either).
+# and ignored files that look like credentials (a git-ignored .env is not stored
+# anywhere else either; other ignored files are regenerable and not counted).
 #
 # A plain directory without .git has no git work and is treated as safe (empty
 # result). A directory with .git that git cannot inspect (unsafe ownership, a
@@ -302,10 +303,18 @@ _cleanup_unsaved_summary() {
         parts+=("${stash_count} stash(es)")
     fi
 
-    local ignored_count
-    ignored_count=$(git -C "$path" status --porcelain --ignored 2>/dev/null | grep -c '^!!' || true)
-    if [[ "${ignored_count:-0}" -gt 0 ]]; then
-        parts+=("${ignored_count} ignored file(s)/dir(s)")
+    # Ignored files are mostly regenerable (node_modules, vendor, build output).
+    # Only those that look like credentials count: a git-ignored .env or key is
+    # stored nowhere else.
+    local ignored_secrets=0 entry
+    while IFS= read -r -d '' entry; do
+        [[ "$entry" == '!! '* ]] || continue
+        if _is_protected_file "${entry#'!! '}"; then
+            ignored_secrets=$((ignored_secrets + 1))
+        fi
+    done < <(git -C "$path" status --porcelain -z --ignored 2>/dev/null)
+    if [[ "$ignored_secrets" -gt 0 ]]; then
+        parts+=("${ignored_secrets} ignored credential file(s)")
     fi
 
     local part summary=""

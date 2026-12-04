@@ -111,6 +111,35 @@ git -C "$test_dir/renamed" checkout --quiet -b renamed --track "origin/$main_bra
 _sync_capture "$test_dir/renamed"
 assert_eq "clean" "$result" "a branch tracking differently named remote branch is fetched correctly" || true
 
+# The upstream moves: pull must follow the upstream name too.
+_create_mock_repo "$test_dir/renamed-pull" "clean"
+main_branch="$(git -C "$test_dir/renamed-pull" rev-parse --abbrev-ref HEAD)"
+git -C "$test_dir/renamed-pull" checkout --quiet -b renamed --track "origin/$main_branch"
+_push_remote_change "$test_dir/renamed-pull.bare" "from-remote.txt" "remote work" "remote: add file"
+_sync_capture "$test_dir/renamed-pull"
+assert_eq "synced" "$result" "a renamed branch pulls from its upstream when that advances" || true
+assert_eq "true" "$([[ -f "$test_dir/renamed-pull/from-remote.txt" ]] && echo true || echo false)" "the upstream commit arrived" || true
+
+# Local commits are pushed to the upstream branch, not to a branch of the local name.
+_create_mock_repo "$test_dir/renamed-push" "clean"
+main_branch="$(git -C "$test_dir/renamed-push" rev-parse --abbrev-ref HEAD)"
+git -C "$test_dir/renamed-push" checkout --quiet -b renamed --track "origin/$main_branch"
+echo "local" >"$test_dir/renamed-push/local.txt"
+git -C "$test_dir/renamed-push" add -A
+git -C "$test_dir/renamed-push" commit --quiet -m "local work"
+_sync_capture "$test_dir/renamed-push"
+assert_eq "synced" "$result" "a renamed branch pushes to its upstream" || true
+assert_eq "$(git -C "$test_dir/renamed-push" rev-parse HEAD)" \
+    "$(git --git-dir="$test_dir/renamed-push.bare" rev-parse "refs/heads/$main_branch")" \
+    "the upstream branch has the local commit" || true
+
+# An upstream on another remote than SYNC_REMOTE is not fetched (no failure).
+_create_mock_repo "$test_dir/other-remote" "clean"
+SYNC_REMOTE="elsewhere"
+_sync_capture "$test_dir/other-remote"
+SYNC_REMOTE="origin"
+assert_eq "clean" "$result" "an upstream on another remote than SYNC_REMOTE is left alone" || true
+
 # ── Test: dry-run does not fail on an unreachable remote ─────────────────────
 echo ""
 echo "-- sync_repository: dry-run with unreachable remote --> not failed --"

@@ -51,7 +51,7 @@ SYNC_TAGS=true
 SYNC_REMOTE="origin"
 
 # Seconds to wait for a remote call (fetch, pull, push, gh) before the repo
-# counts as failed. 0 = no limit. Needs `timeout` (on macOS: brew install
+# counts as failed. 0 = no limit, at most 86400. Needs `timeout` (on macOS: brew install
 # coreutils); without it remote calls are not time-limited.
 # Without a terminal (cron), git and ssh never ask for credentials.
 SYNC_NET_TIMEOUT=60

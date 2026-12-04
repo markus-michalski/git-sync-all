@@ -181,6 +181,10 @@ validate_config() {
         *) die "Config error: SYNC_PROTECT_SECRETS must be 'true' or 'false' (got: $SYNC_PROTECT_SECRETS)" ;;
     esac
 
+    # Probe the timeout command once, here in the main shell, so the remote calls
+    # (which mostly run in subshells) do not probe again.
+    _gsa_timeout_resolve
+
     log_debug "Config validated"
 }
 
@@ -242,7 +246,7 @@ SYNC_TAGS=true
 SYNC_REMOTE="origin"
 
 # Seconds to wait for a remote call (fetch, pull, push, gh) before the repo
-# counts as failed. 0 = no limit
+# counts as failed. 0 = no limit, at most 86400
 SYNC_NET_TIMEOUT=60
 
 # Color output: auto, true, false

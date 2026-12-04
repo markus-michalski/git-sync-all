@@ -26,6 +26,10 @@ SYNC_VERBOSITY=0
 SYNC_REMOTE="origin"
 DRY_RUN=false
 
+# A failed assertion must not end the file: every broken case is reported and
+# print_test_results sets the exit status.
+set +e
+
 echo "=== Cleanup Safety Tests (issue #12) ==="
 
 # ── Helper: feed deterministic input to offer_cleanup_untracked ──────────────
@@ -233,6 +237,23 @@ test_ignored_file_needs_second_confirm() {
     _assert_needs_second_confirm "git-ignored file" "$test_dir/ignored"
 }
 test_ignored_file_needs_second_confirm
+
+# ── (j2) ignored, regenerable files do not trigger the second prompt ─────────
+test_ignored_build_output_single_confirm() {
+    local test_dir input_file stats
+    test_dir=$(mktemp -d)
+    _TEST_DIRS+=("$test_dir")
+    create_single_mock_repo "$test_dir" "built" "clean"
+    printf 'node_modules/\nvendor/\n' >>"$test_dir/built/.git/info/exclude"
+    mkdir -p "$test_dir/built/node_modules" "$test_dir/built/vendor"
+    echo "x" >"$test_dir/built/node_modules/dep.js"
+    input_file=$(_make_input "y")
+    local -a repos=("$test_dir/built")
+    stats=$(GSA_PROMPT_INPUT="$input_file" offer_cleanup_untracked repos 2>/dev/null)
+    assert_eq "1:1:0" "$stats" "ignored build output does not need a second confirmation"
+    assert_eq "false" "$(_exists "$test_dir/built")" "the repo with only ignored build output is gone"
+}
+test_ignored_build_output_single_confirm
 
 # ── (k) a plain directory without .git is removable with one 'y' ─────────────
 test_non_git_dir_single_confirm() {

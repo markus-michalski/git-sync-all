@@ -48,6 +48,9 @@ if _gsa_timeout_bin >/dev/null; then
     HAVE_TIMEOUT=true
 fi
 
+# The timeout probe is cached; a test that changes PATH must probe again.
+_reprobe() { unset _GSA_TIMEOUT_BIN _GSA_TIMEOUT_FG _GSA_TIMEOUT_K; }
+
 # Assert that a number is below a limit.
 assert_lt() {
     local limit="$1" actual="$2" msg="$3"
@@ -188,6 +191,24 @@ git -C "$test_dir/ssh-config" config core.sshCommand "ssh -i /repo/key"
 env_out="$(cd "$test_dir/ssh-config" && _gsa_net env </dev/null)"
 assert_contains "$env_out" "GIT_SSH_COMMAND=ssh -i /repo/key -o BatchMode=yes" "the repository's core.sshCommand is kept and extended" || true
 
+# A client that is not OpenSSH (plink) does not know -o: left alone.
+git -C "$test_dir/ssh-config" config core.sshCommand "plink.exe -P 22"
+env_out="$(cd "$test_dir/ssh-config" && _gsa_net env </dev/null)"
+if [[ "$env_out" == *"BatchMode"* ]]; then
+    assert_eq "no BatchMode" "BatchMode added" "core.sshCommand=plink is not extended" || true
+else
+    assert_eq "ok" "ok" "core.sshCommand=plink is not extended" || true
+fi
+GIT_SSH_COMMAND='C:\Tools\TortoisePlink.exe -batch'
+env_out="$(_gsa_net env </dev/null)"
+unset GIT_SSH_COMMAND
+if [[ "$env_out" == *"BatchMode"* ]]; then
+    assert_eq "no BatchMode" "BatchMode added" "GIT_SSH_COMMAND=plink is not extended" || true
+else
+    assert_eq "ok" "ok" "GIT_SSH_COMMAND=plink is not extended" || true
+fi
+git -C "$test_dir/ssh-config" config --unset core.sshCommand
+
 # GIT_SSH (plink and the like): the ssh command is left alone.
 env_out="$(GIT_SSH=/opt/plink _gsa_net env </dev/null)"
 assert_contains "$env_out" "GIT_TERMINAL_PROMPT=0" "git still never prompts when GIT_SSH is set" || true
@@ -212,23 +233,32 @@ fi
 echo ""
 echo "-- _gsa_net: how the timeout command is called --"
 
-# A recording stand-in: logs its arguments, skips the options and the number,
-# then runs the command.
+# A recording stand-in: probes (`... 1 true`) are only counted; real calls log
+# their arguments, then the options and the number are skipped and the command
+# runs. FAKE_NO_FG=1 makes it reject --foreground like BusyBox does.
 mkdir -p "$test_dir/rec-bin"
 cat >"$test_dir/rec-bin/timeout" <<EOF
 #!/usr/bin/env bash
-if [[ "\$1" == "1" && "\$2" == "true" ]]; then
+if [[ -n "\${FAKE_NO_FG:-}" && "\$*" == *--foreground* ]]; then
+    exit 2
+fi
+if [[ "\${*: -2}" == "1 true" ]]; then
+    echo probe >>"$test_dir/probe-calls"
     exit 0
 fi
 printf '%s\n' "\$*" >>"$test_dir/timeout-calls"
-while [[ "\${1:-}" == --* ]]; do shift; done
+while [[ "\${1:-}" == -* ]]; do
+    if [[ "\$1" == "-k" ]]; then shift 2; else shift; fi
+done
 shift
 exec "\$@"
 EOF
 chmod +x "$test_dir/rec-bin/timeout"
 
 PATH="$test_dir/rec-bin:$ORIG_PATH"
+_reprobe
 : >"$test_dir/timeout-calls"
+: >"$test_dir/probe-calls"
 
 SYNC_NET_TIMEOUT=0
 _gsa_net true </dev/null
@@ -238,15 +268,40 @@ assert_eq "" "$calls" "SYNC_NET_TIMEOUT=0 does not call timeout at all" || true
 SYNC_NET_TIMEOUT=7
 _gsa_net true </dev/null
 calls="$(cat "$test_dir/timeout-calls")"
-assert_eq "7 true" "$calls" "unattended: timeout is called with the limit and no --foreground" || true
+assert_eq "-k 10 7 true" "$calls" "unattended: limit and kill follow-up, no --foreground" || true
+
+probes_before="$(wc -l <"$test_dir/probe-calls" | tr -d ' ')"
+_gsa_net true </dev/null
+probes_after="$(wc -l <"$test_dir/probe-calls" | tr -d ' ')"
+assert_eq "$probes_before" "$probes_after" "the timeout command is probed once, not per call" || true
 
 : >"$test_dir/timeout-calls"
 GSA_PROMPT_INPUT="$prompt_file"
 _gsa_net true </dev/null
 unset GSA_PROMPT_INPUT
 calls="$(cat "$test_dir/timeout-calls")"
-assert_eq "--foreground 7 true" "$calls" "with a terminal: --foreground keeps prompts answerable" || true
+assert_eq "-k 10 --foreground 7 true" "$calls" "with a terminal: --foreground keeps prompts answerable" || true
+
+: >"$test_dir/timeout-calls"
+SYNC_NET_TIMEOUT=86400
+_gsa_net true </dev/null
+calls="$(cat "$test_dir/timeout-calls")"
+assert_eq "-k 10 86400 true" "$calls" "the highest allowed limit reaches timeout unchanged" || true
+
+# A timeout without --foreground (BusyBox): no limit with a terminal, since a
+# prompt would be stopped; the call itself still runs.
+_reprobe
+: >"$test_dir/timeout-calls"
+SYNC_NET_TIMEOUT=7
+GSA_PROMPT_INPUT="$prompt_file"
+rc=0
+FAKE_NO_FG=1 _gsa_net true </dev/null || rc=$?
+unset GSA_PROMPT_INPUT
+calls="$(cat "$test_dir/timeout-calls")"
+assert_eq "0" "$rc" "without --foreground support the call still runs" || true
+assert_eq "" "$calls" "without --foreground support no limit is applied with a terminal" || true
 PATH="$ORIG_PATH"
+_reprobe
 
 # ── Test: a look-alike timeout (Windows timeout.exe) is not used ─────────────
 echo ""
@@ -256,6 +311,7 @@ mkdir -p "$test_dir/bad-bin"
 printf '#!/usr/bin/env bash\necho "ERROR: Invalid syntax." >&2\nexit 1\n' >"$test_dir/bad-bin/timeout"
 chmod +x "$test_dir/bad-bin/timeout"
 PATH="$test_dir/bad-bin:/nonexistent"
+_reprobe
 rc=0
 _gsa_timeout_bin >/dev/null 2>&1 || rc=$?
 assert_ne "0" "$rc" "a timeout that fails the probe is not accepted" || true
@@ -264,6 +320,7 @@ rc=0
 _gsa_net true </dev/null || rc=$?
 assert_eq "0" "$rc" "the call still runs, without a limit" || true
 PATH="$ORIG_PATH"
+_reprobe
 
 # ── Test: without any timeout command the call runs unbounded ────────────────
 echo ""
@@ -271,10 +328,12 @@ echo "-- _gsa_net: no timeout command available --"
 
 no_such_dir="/nonexistent"
 PATH="$no_such_dir"
+_reprobe
 SYNC_NET_TIMEOUT=5
 rc=0
 _gsa_net true </dev/null || rc=$?
 PATH="$ORIG_PATH"
+_reprobe
 assert_eq "0" "$rc" "the command runs when no timeout command exists" || true
 
 # ── Test: config validation ──────────────────────────────────────────────────
