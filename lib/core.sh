@@ -180,6 +180,7 @@ _gsa_mutex_lock() {
     for attempt in {1..100}; do
         if mkdir "$mutex" 2>/dev/null; then
             if ! echo $$ >"$mutex/pid" 2>/dev/null; then
+                rm -f "$mutex/pid"
                 rmdir "$mutex" 2>/dev/null || true
                 return 1
             fi
@@ -224,6 +225,8 @@ _gsa_mutex_reap() {
     elif [[ -z "$(_gsa_lock_pid "$mutex/pid")" ]] \
         && [[ -n "$(find "$mutex" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
         _gsa_mutex_orphans "$mutex"
+        # an empty pid file: its creator died before writing the PID
+        [[ -s "$mutex/pid" ]] || rm -f "$mutex/pid"
         rmdir "$mutex" 2>/dev/null || true
     fi
     rmdir "$guard" 2>/dev/null || true

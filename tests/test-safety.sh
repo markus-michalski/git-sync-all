@@ -243,6 +243,16 @@ guard_rc=0
 _run_isolated "$home_dir" 'acquire_lock' >/dev/null || guard_rc=$?
 assert_eq "0" "$guard_rc" "old reap guard of a dead reaper is cleaned up" || true
 
+# A mutex whose creator died before writing the PID (empty pid file) does not block the lock
+home_dir=$(_new_home)
+state_dir="$home_dir/.local/state/git-sync-all"
+mkdir -p "$state_dir/git-sync-all.lock.mutex"
+: >"$state_dir/git-sync-all.lock.mutex/pid"
+touch -t 200001010000 "$state_dir/git-sync-all.lock.mutex/pid" "$state_dir/git-sync-all.lock.mutex"
+empty_rc=0
+_run_isolated "$home_dir" 'acquire_lock' >/dev/null || empty_rc=$?
+assert_eq "0" "$empty_rc" "old mutex with an empty pid file is cleaned up" || true
+
 # A pid file left aside by a reaper that was killed does not block the lock
 home_dir=$(_new_home)
 state_dir="$home_dir/.local/state/git-sync-all"
