@@ -455,17 +455,17 @@ sync_all() {
     local total=0 clean=0 synced=0 skipped=0 failed=0
 
     for repo_path in "${_repos[@]}"; do
-        ((total++))
+        total=$((total + 1))
 
         local result
         result=$(sync_repository "$repo_path") || true
 
         case "$result" in
-            clean) ((clean++)) ;;
-            synced) ((synced++)) ;;
-            skipped) ((skipped++)) ;;
-            failed) ((failed++)) ;;
-            *) ((failed++)) ;; # unexpected result
+            clean) clean=$((clean + 1)) ;;
+            synced) synced=$((synced + 1)) ;;
+            skipped) skipped=$((skipped + 1)) ;;
+            failed) failed=$((failed + 1)) ;;
+            *) failed=$((failed + 1)) ;; # unexpected result
         esac
     done
 
@@ -484,7 +484,7 @@ show_status() {
     local total=0 dirty_count=0
 
     for repo_path in "${_repos[@]}"; do
-        ((total++))
+        total=$((total + 1))
         local name branch dirty unpushed unpulled
         name="$(basename "$repo_path")"
         branch="$(get_current_branch "$repo_path")"
@@ -494,7 +494,7 @@ show_status() {
 
         if has_uncommitted_changes "$repo_path"; then
             dirty=$(count_dirty_files "$repo_path")
-            ((dirty_count++))
+            dirty_count=$((dirty_count + 1))
         fi
 
         if has_unpushed_commits "$repo_path"; then

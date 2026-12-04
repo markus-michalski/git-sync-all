@@ -164,10 +164,10 @@ verify_inventory() {
     local repo
     for repo in "${_verify_repos[@]}"; do
         if [[ -n "${existing_repos[$repo]+x}" ]]; then
-            ((found++))
+            found=$((found + 1))
             log_ok "  $(_safe_text "$repo") → $(_safe_text "${existing_repos[$repo]}")"
         else
-            ((missing++))
+            missing=$((missing + 1))
             missing_repos+=("$repo")
             log_error "  $(_safe_text "$repo") → NOT FOUND"
         fi
@@ -301,7 +301,7 @@ offer_cleanup_untracked() {
 
         if [[ "${DRY_RUN:-false}" == "true" ]]; then
             log_dry "Would ask to remove: ${name} (${path})"
-            ((kept++))
+            kept=$((kept + 1))
             continue
         fi
 
@@ -314,18 +314,18 @@ offer_cleanup_untracked() {
                 y | yes)
                     rm -rf "$path"
                     log_ok "  Removed: $(_safe_text "$name")"
-                    ((removed++))
+                    removed=$((removed + 1))
                     break
                     ;;
                 n | no)
                     log_info "  Kept: $(_safe_text "$name")"
-                    ((kept++))
+                    kept=$((kept + 1))
                     break
                     ;;
                 q | quit)
                     echo "" >&2
                     log_warn "Cleanup aborted by user"
-                    ((kept += total - removed - kept))
+                    kept=$((kept + total - removed - kept))
                     echo "${total}:${removed}:${kept}"
                     return 0
                     ;;
