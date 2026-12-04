@@ -202,10 +202,12 @@ main() {
         log_warn "Run aborted by user; remaining repositories were not processed"
     fi
 
-    # 10. Exit code based on failures
+    # 10. Exit code: failures first, then a user abort (130, as after Ctrl-C),
+    # so a wrapper can tell an incomplete run from a complete one
     local failed
     failed=$(echo "$stats" | cut -d: -f5)
     [[ "$failed" -gt 0 ]] && exit 1
+    [[ "$sync_rc" -eq 10 ]] && exit 130
     exit 0
 }
 

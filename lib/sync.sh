@@ -11,15 +11,9 @@
 [[ -n "${_GSA_SYNC_LOADED:-}" ]] && return 0
 _GSA_SYNC_LOADED=1
 
-# ── Interactive Input ──────────────────────────────────────────────────────
-# Prompts read from a real terminal in normal use. Setting GSA_PROMPT_INPUT to
-# a file both marks the run interactive and feeds the keystrokes, so the prompt
-# code can be exercised in tests without a controlling terminal.
-_gsa_prompt_input() { printf '%s' "${GSA_PROMPT_INPUT:-/dev/tty}"; }
-_gsa_interactive() { [[ -n "${GSA_PROMPT_INPUT:-}" || -t 0 ]]; }
-
 # ── User Confirmation ────────────────────────────────────────────────────────
 # Return: 0 = yes, 1 = no/non-interactive, 2 = quit (abort the whole run).
+# End of input (Ctrl-D) counts as quit, so the prompt can never spin.
 ask_confirmation() {
     local prompt="$1"
 
@@ -37,7 +31,11 @@ ask_confirmation() {
     local response
     while true; do
         echo -e -n "${YELLOW}${prompt} [y/n/q]: ${NC}" >&2
-        read -r response
+        if ! read -r response; then
+            echo "" >&2
+            log_warn "Aborted by user (end of input)"
+            return 2
+        fi
 
         case "${response,,}" in
             y | yes) return 0 ;;
@@ -146,7 +144,12 @@ _ask_conflict_action() {
     local response
     while true; do
         echo -e -n "  ${YELLOW}Action [c/s/k/q]: ${NC}" >&2
-        read -r response
+        if ! read -r response; then
+            # End of input (Ctrl-D) counts as quit
+            echo "" >&2
+            echo "quit"
+            return 0
+        fi
         case "${response,,}" in
             c)
                 echo "commit"
@@ -469,6 +472,7 @@ sync_all() {
     local -n _repos=$1
     local total=0 clean=0 synced=0 skipped=0 failed=0
     local aborted=false
+    local repo_path
 
     for repo_path in "${_repos[@]}"; do
         local result

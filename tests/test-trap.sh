@@ -85,6 +85,18 @@ assert_eq "no" "$(grep -q CONTINUED "$home2/out" && echo yes || echo no)" \
 assert_eq "gone" "$([[ -e "$lock_file" ]] && echo present || echo gone)" \
     "EXIT cleanup still removes the lock after a signal exit" || true
 
+# ── Test: cleanup is idempotent (a second run after a signal exit is harmless) ─
+echo ""
+echo "-- cleanup is idempotent --"
+
+home4="$(mktemp -d)"
+_TEST_DIRS+=("$home4")
+rc=0
+# shellcheck disable=SC2016 # expanded by the inner shell, not here
+idem_out="$(_run_core "$home4" 'acquire_lock; _gsa_cleanup; _gsa_cleanup; echo SURVIVED' 2>&1)" || rc=$?
+assert_eq "0" "$rc" "calling _gsa_cleanup twice does not fail" || true
+assert_contains "$idem_out" "SURVIVED" "the shell keeps running after two cleanups" || true
+
 # ── Test: normal exit still cleans up the lock (split did not break EXIT) ─────
 echo ""
 echo "-- normal exit still releases the lock --"

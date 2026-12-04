@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nothing yet
 
 ### Fixed
+- Answering `q` at a prompt now aborts the whole run: the remaining repositories are left untouched, the summary covers the processed ones, and the exit code is 130
+- Ctrl-C and SIGTERM now stop the run (exit 130 and 143) instead of cleaning up and carrying on
+- End of input (Ctrl-D) at a prompt counts as quit instead of repeating the prompt forever
 - A second instance that exits because another run is active no longer removes that run's lock file
 - Two instances that start at the same time can no longer both get the lock, also when an old lock file is left behind
 - A lock file that is a symbolic link or contains no valid PID is handled safely

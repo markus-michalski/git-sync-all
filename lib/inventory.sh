@@ -289,7 +289,7 @@ offer_cleanup_untracked() {
     echo "" >&2
 
     # Non-interactive: just report, don't offer deletion
-    if [[ ! -t 0 ]]; then
+    if ! _gsa_interactive; then
         log_info "Non-interactive mode: skipping cleanup prompts"
         echo "${total}:0:${total}"
         return 0
@@ -308,7 +308,10 @@ offer_cleanup_untracked() {
         local response
         while true; do
             echo -e -n "${YELLOW}Remove ${BOLD}$(_safe_text "$name")${NC}${YELLOW} from disk? ($(_safe_text "$path")) [y/n/q]: ${NC}" >&2
-            read -r response </dev/tty
+            # End of input (Ctrl-D) counts as quit
+            if ! read -r response; then
+                response=q
+            fi
 
             case "${response,,}" in
                 y | yes)
@@ -334,7 +337,7 @@ offer_cleanup_untracked() {
                     ;;
             esac
         done
-    done
+    done <"$(_gsa_prompt_input)"
 
     echo "" >&2
     if [[ "$removed" -gt 0 ]]; then

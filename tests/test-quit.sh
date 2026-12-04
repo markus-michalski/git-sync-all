@@ -92,6 +92,81 @@ rc=0
 GSA_PROMPT_INPUT="$input4" ask_confirmation "proceed?" >/dev/null 2>&1 || rc=$?
 assert_eq "0" "$rc" "ask_confirmation still returns 0 for yes" || true
 
+# ── Test: end of input counts as quit instead of looping forever ─────────────
+echo ""
+echo "-- end of input at a prompt --"
+
+eof_input="$test_dir/eof"
+: >"$eof_input"
+rc=0
+GSA_PROMPT_INPUT="$eof_input" timeout 10 bash -c "
+    source '$PROJECT_DIR/lib/core.sh'; source '$PROJECT_DIR/lib/sync.sh'
+    ask_confirmation 'proceed?'" >/dev/null 2>&1 || rc=$?
+assert_eq "2" "$rc" "ask_confirmation treats end of input as quit (no endless loop)" || true
+
+printf 'x\n' >"$test_dir/invalid_then_eof"
+rc=0
+GSA_PROMPT_INPUT="$test_dir/invalid_then_eof" timeout 10 bash -c "
+    source '$PROJECT_DIR/lib/core.sh'; source '$PROJECT_DIR/lib/sync.sh'
+    ask_confirmation 'proceed?'" >/dev/null 2>&1 || rc=$?
+assert_eq "2" "$rc" "invalid answer followed by end of input ends as quit" || true
+
+rc=0
+action="$(GSA_PROMPT_INPUT="$eof_input" timeout 10 bash -c "
+    source '$PROJECT_DIR/lib/core.sh'; source '$PROJECT_DIR/lib/sync.sh'
+    _ask_conflict_action false" 2>/dev/null)" || rc=$?
+assert_eq "quit" "$action" "the conflict menu treats end of input as quit" || true
+
+# ── Test: q in the conflict menu aborts the whole run ─────────────────────────
+echo ""
+echo "-- q in the conflict menu --"
+
+conflict_dir="$(mktemp -d)"
+_TEST_DIRS+=("$conflict_dir")
+# Dirty locally and ahead on the remote: the extended [c/s/k/q] menu is shown.
+_create_mock_repo "$conflict_dir/aaa-repo" "dirty-remote-safe"
+_create_mock_repo "$conflict_dir/zzz-repo" "dirty-remote-safe"
+conflict_repos=("$conflict_dir/aaa-repo" "$conflict_dir/zzz-repo")
+printf 'q\n' >"$conflict_dir/keys"
+conflict_err="$conflict_dir/stderr"
+rc=0
+SYNC_VERBOSITY=1
+conflict_stats="$(GSA_PROMPT_INPUT="$conflict_dir/keys" sync_all conflict_repos 2>"$conflict_err")" || rc=$?
+SYNC_VERBOSITY=0
+assert_eq "10" "$rc" "q in the conflict menu aborts the run (return 10)" || true
+assert_eq "0:0:0:0:0" "$conflict_stats" "the quit repo is not counted" || true
+assert_eq "no" "$(grep -q 'zzz-repo' "$conflict_err" && echo yes || echo no)" \
+    "no later repo is processed after q in the conflict menu" || true
+
+# ── Test: q in the cleanup prompt keeps the rest and counts every repo ───────
+echo ""
+echo "-- q in the cleanup prompt --"
+
+source "$PROJECT_DIR/lib/inventory.sh"
+cleanup_dir="$(mktemp -d)"
+_TEST_DIRS+=("$cleanup_dir")
+mkdir -p "$cleanup_dir/one" "$cleanup_dir/two" "$cleanup_dir/three"
+cleanup_repos=("$cleanup_dir/one" "$cleanup_dir/two" "$cleanup_dir/three")
+printf 'y\nq\n' >"$cleanup_dir/keys"
+cleanup_stats="$(GSA_PROMPT_INPUT="$cleanup_dir/keys" offer_cleanup_untracked cleanup_repos 2>/dev/null)"
+assert_eq "3:1:2" "$cleanup_stats" "y then q: one removed, the other two counted as kept" || true
+assert_eq "no" "$([[ -e "$cleanup_dir/one" ]] && echo yes || echo no)" "the confirmed directory is removed" || true
+assert_eq "yes" "$([[ -d "$cleanup_dir/three" ]] && echo yes || echo no)" "the directory after q is untouched" || true
+
+# ── Test: the exit code of an aborted run ─────────────────────────────────────
+echo ""
+echo "-- exit code after q --"
+
+exit_dir="$(mktemp -d)"
+_TEST_DIRS+=("$exit_dir")
+_create_mock_repo "$exit_dir/repos/aaa-repo" "dirty"
+printf 'q\n' >"$exit_dir/keys"
+rc=0
+env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME HOME="$exit_dir" GSA_PROMPT_INPUT="$exit_dir/keys" \
+    SYNC_BASE_DIRS="$exit_dir/repos" SYNC_SCAN_DEPTH=1 \
+    bash "$PROJECT_DIR/bin/git-sync-all" >/dev/null 2>&1 || rc=$?
+assert_eq "130" "$rc" "git-sync-all exits 130 after the user quit" || true
+
 # ── Test: sync_all loop semantics with scripted result tokens (stub) ─────────
 # Deterministic check that sync_all counts repos before the quit, stops at it,
 # and does not touch repos after it. Keep this LAST: it overrides

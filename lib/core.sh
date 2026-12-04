@@ -115,6 +115,15 @@ die() {
     exit "${2:-1}"
 }
 
+# ── Interactive Input ────────────────────────────────────────────────────────
+# Prompts read from a real terminal in normal use. Setting GSA_PROMPT_INPUT to
+# a file both marks the run interactive and feeds the keystrokes, so the prompt
+# code can be exercised in tests without a controlling terminal. Each prompt
+# opens the file anew, so the seam drives one prompt per run (quit or skip at
+# the first one); it is a test seam and not a user setting.
+_gsa_prompt_input() { printf '%s' "${GSA_PROMPT_INPUT:-/dev/tty}"; }
+_gsa_interactive() { [[ -n "${GSA_PROMPT_INPUT:-}" || -t 0 ]]; }
+
 # ── Cleanup Trap ─────────────────────────────────────────────────────────────
 _gsa_cleanup() {
     # Remove lock file, only while it still names this process

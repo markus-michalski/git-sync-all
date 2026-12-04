@@ -31,7 +31,7 @@ echo "-- static: no errexit-unsafe counter statements --"
 
 # Match ((name++)), ((name--)), ((name += ...)), ((name -= ...)).
 # These are the forms that evaluate to 0 (status 1) when the counter is 0.
-unsafe_pattern='\(\([a-zA-Z_][a-zA-Z0-9_]*([+][+]|[-][-]|[[:space:]]*[+]=|[[:space:]]*[-]=)'
+unsafe_pattern='\(\([[:space:]]*[a-zA-Z_][a-zA-Z0-9_]*([+][+]|[-][-]|[[:space:]]*[+]=|[[:space:]]*[-]=)'
 
 matches="$(grep -rnE "$unsafe_pattern" "$PROJECT_DIR/bin" "$PROJECT_DIR/lib" || true)"
 assert_eq "" "$matches" "no ((var++))/((var+=n)) counter statements remain in bin/ and lib/" || {
