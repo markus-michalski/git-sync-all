@@ -232,6 +232,36 @@ guard_rc=0
 _run_isolated "$home_dir" 'acquire_lock' >/dev/null || guard_rc=$?
 assert_eq "0" "$guard_rc" "old reap guard of a dead reaper is cleaned up" || true
 
+# A fresh guard that took the place of an old one is not removed: the age check
+# is made on the old directory, find is stubbed to report "old" once
+home_dir=$(_new_home)
+state_dir="$home_dir/.local/state/git-sync-all"
+mkdir -p "$state_dir/guard-race"
+cat >"$state_dir/stub.sh" <<STUB
+find() {
+    if [[ ! -e "$state_dir/seen" ]]; then
+        : >"$state_dir/seen"
+        echo old
+    else
+        command find "\$@"
+    fi
+}
+_gsa_guard_clear "$state_dir/guard-race"
+[[ -d "$state_dir/guard-race" ]] && echo kept || echo removed
+STUB
+fresh_out=$(_run_isolated "$home_dir" "source '$state_dir/stub.sh'" | tail -1)
+assert_eq "kept" "$fresh_out" "a fresh guard that replaced an old one is put back" || true
+
+# Two reapers of the same dead owner cannot remove a mutex that a new holder took:
+# its pid file names a live process, so it is left alone
+home_dir=$(_new_home)
+state_dir="$home_dir/.local/state/git-sync-all"
+dead=$(_dead_pid)
+mkdir -p "$state_dir/git-sync-all.lock.mutex"
+echo $$ >"$state_dir/git-sync-all.lock.mutex/pid"
+reap_out=$(_run_isolated "$home_dir" "_gsa_mutex_reap '$state_dir/git-sync-all.lock.mutex' '$dead'; cat '$state_dir/git-sync-all.lock.mutex/pid'" | tail -1)
+assert_eq "$$" "$reap_out" "mutex of a new holder survives a reap for the old owner" || true
+
 # ── Config file checks ───────────────────────────────────────────────────────
 echo ""
 echo "-- config file permissions --"

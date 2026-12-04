@@ -199,29 +199,50 @@ _gsa_mutex_lock() {
 
 # Remove a mutex whose owner is gone. Several waiters can see the same dead
 # owner, so reapers of one owner exclude each other through a guard directory
-# named after it, and the mutex is only removed if it still names that owner:
-# a mutex that someone else took in the meantime is left alone.
+# named after it. The pid file is moved aside before it is judged, so even two
+# reapers at once cannot remove a mutex that someone else took in the meantime:
+# a pid file that does not name the dead owner is put back.
 # $1 - mutex directory, $2 - the dead owner's PID (empty: mutex without pid file)
 _gsa_mutex_reap() {
-    local mutex="$1" owner="$2" guard current
+    local mutex="$1" owner="$2" guard current taken
     guard="$mutex.reap.${owner:-none}"
     if ! mkdir "$guard" 2>/dev/null; then
-        # A guard older than a minute belongs to a reaper that died. Moving it
-        # aside is atomic, so only one waiter clears it; the next attempt retries.
-        if [[ -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]] \
-            && mv "$guard" "$guard.stale.$$" 2>/dev/null; then
-            rmdir "$guard.stale.$$" 2>/dev/null || true
-        fi
+        _gsa_guard_clear "$guard"
         return 0
     fi
-    current="$(_gsa_lock_pid "$mutex/pid")"
-    if [[ "$current" == "$owner" ]]; then
-        if [[ -n "$owner" ]] || [[ -n "$(find "$mutex" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
-            rm -f "$mutex/pid"
-            rmdir "$mutex" 2>/dev/null || true
+    if [[ -n "$owner" ]]; then
+        taken="$mutex/pid.reap.$$"
+        if mv "$mutex/pid" "$taken" 2>/dev/null; then
+            current="$(_gsa_lock_pid "$taken")"
+            if [[ "$current" == "$owner" ]]; then
+                rm -f "$taken"
+                rmdir "$mutex" 2>/dev/null || true
+            else
+                mv "$taken" "$mutex/pid" 2>/dev/null || rm -f "$taken"
+            fi
         fi
+    elif [[ -z "$(_gsa_lock_pid "$mutex/pid")" ]] \
+        && [[ -n "$(find "$mutex" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
+        rmdir "$mutex" 2>/dev/null || true
     fi
     rmdir "$guard" 2>/dev/null || true
+}
+
+# A guard older than a minute belongs to a reaper that died. It is moved aside
+# (atomic, so only one waiter gets it) and its age is checked again, because
+# the path may meanwhile hold a fresh guard of a live reaper: that one is put
+# back. The next attempt retries.
+_gsa_guard_clear() {
+    local guard="$1" aside="$1.stale.$$"
+    [[ -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]] || return 0
+    mv "$guard" "$aside" 2>/dev/null || return 0
+    if [[ -n "$(find "$aside" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
+        rmdir "$aside" 2>/dev/null || true
+    elif [[ ! -e "$guard" ]]; then
+        mv "$aside" "$guard" 2>/dev/null || rmdir "$aside" 2>/dev/null || true
+    else
+        rmdir "$aside" 2>/dev/null || true
+    fi
 }
 
 _gsa_mutex_unlock() {
