@@ -118,9 +118,9 @@ _get_github_username() {
         return 0
     fi
 
-    if command -v gh &>/dev/null && gh auth status &>/dev/null 2>&1; then
+    if command -v gh &>/dev/null && _gsa_net gh auth status &>/dev/null 2>&1; then
         local user
-        user=$(gh api user -q .login 2>/dev/null) || true
+        user=$(_gsa_net gh api user -q .login 2>/dev/null) || true
         if [[ -n "$user" ]]; then
             echo "$user"
             return 0

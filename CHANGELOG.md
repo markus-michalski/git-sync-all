@@ -10,7 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `SYNC_PROTECT_SECRETS` and `SYNC_PROTECT_PATTERNS`: new files that look like credentials (`.env`, `*.pem`, `id_rsa`, ...) are left out of automatic commits
 
+- `SYNC_NET_TIMEOUT` (default 60 seconds, 0 = no limit): fetch, pull, push and the `gh` calls are time-limited. A repository that times out counts as failed with the reason shown. Needs `timeout` (macOS: `brew install coreutils`); without it the calls run without a limit
+
 ### Changed
+- Without a terminal (cron), git and ssh no longer wait for credentials: a missing credential fails the repository at once
 - New files that look like credentials are no longer committed automatically by default. Set `SYNC_PROTECT_SECRETS=false` for the previous behaviour
 - A config file that is owned by another user, writable by everyone, or in a directory writable by everyone now stops the run instead of being loaded. On macOS a group-writable config file or directory (without sticky bit) is refused as well. Fix with `chmod o-w` (macOS: `chmod g-w`)
 - The lock file always lives in `${XDG_STATE_HOME:-~/.local/state}/git-sync-all` (created with mode 700), instead of `$XDG_RUNTIME_DIR` or `/tmp`, so interactive and cron runs use the same lock

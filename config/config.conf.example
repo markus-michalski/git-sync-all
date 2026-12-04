@@ -50,6 +50,12 @@ SYNC_TAGS=true
 # Remote name to sync with
 SYNC_REMOTE="origin"
 
+# Seconds to wait for a remote call (fetch, pull, push, gh) before the repo
+# counts as failed. 0 = no limit. Needs `timeout` (on macOS: brew install
+# coreutils); without it remote calls are not time-limited.
+# Without a terminal (cron), git and ssh never ask for credentials.
+SYNC_NET_TIMEOUT=60
+
 # Conflict strategy for --yes mode when local dirty + remote changes overlap
 # skip:   Skip repos with potential conflicts (safe default)
 # stash:  Stash → pull → stash pop (keeps changes uncommitted)

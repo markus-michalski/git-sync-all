@@ -20,6 +20,16 @@ git_cmd() {
     git "$@"
 }
 
+# Like git_cmd, for commands that talk to the remote: time-limited and without
+# credential prompts when unattended (see _gsa_net).
+git_net_cmd() {
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        log_dry "git $*"
+        return 0
+    fi
+    _gsa_net git "$@"
+}
+
 # ── Read-Only Operations (always execute, even in dry-run) ───────────────────
 
 get_current_branch() {
@@ -106,7 +116,7 @@ has_unpulled_commits() {
         [[ -z "$upstream" ]] && return 1
 
         # Fetch to get latest remote state
-        git fetch "${SYNC_REMOTE:-origin}" "$branch" --quiet 2>/dev/null
+        _gsa_net git fetch "${SYNC_REMOTE:-origin}" "$branch" --quiet 2>/dev/null
 
         local count
         count=$(git log "HEAD..${upstream}" --oneline 2>/dev/null | wc -l)
@@ -216,10 +226,10 @@ pull_changes() {
 
         case "$strategy" in
             rebase)
-                git_cmd pull --rebase "$remote" "$branch"
+                git_net_cmd pull --rebase "$remote" "$branch"
                 ;;
             merge)
-                git_cmd pull "$remote" "$branch"
+                git_net_cmd pull "$remote" "$branch"
                 ;;
             *)
                 log_error "Unknown pull strategy: $strategy"
@@ -237,7 +247,7 @@ push_commits() {
         cd "$repo_path" || return 1
         local branch
         branch=$(git rev-parse --abbrev-ref HEAD)
-        git_cmd push "$remote" "$branch"
+        git_net_cmd push "$remote" "$branch"
     )
 }
 
@@ -248,7 +258,7 @@ sync_tags() {
     (
         cd "$repo_path" || return 1
         # stderr is left to propagate so the caller can surface the reason.
-        git_cmd fetch --tags --prune-tags "$remote"
+        git_net_cmd fetch --tags --prune-tags "$remote"
     )
 }
 
@@ -265,7 +275,7 @@ fetch_remote() {
         # Raw git (not git_cmd): a fetch only updates remote-tracking refs, so it
         # runs even in dry-run to assess state. stderr is left to propagate so the
         # caller can surface the reason when it fails.
-        git fetch "$remote" "$branch" --quiet
+        _gsa_net git fetch "$remote" "$branch" --quiet
     )
 }
 

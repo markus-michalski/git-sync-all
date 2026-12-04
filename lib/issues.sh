@@ -16,7 +16,7 @@ _check_gh_cli() {
         die "GitHub CLI (gh) not found. Install from https://cli.github.com/"
     fi
 
-    if ! gh auth status &>/dev/null; then
+    if ! _gsa_net gh auth status &>/dev/null; then
         die "GitHub CLI not authenticated. Run: gh auth login"
     fi
 
@@ -48,7 +48,7 @@ _query_issues() {
     local gh_repo="$1"
     local limit="${2:-10}"
 
-    gh issue list --repo "$gh_repo" --state open --limit "$limit" \
+    _gsa_net gh issue list --repo "$gh_repo" --state open --limit "$limit" \
         --json number,title --template '{{range .}}{{.number}}{{"\t"}}{{.title}}{{"\n"}}{{end}}' 2>/dev/null || true
 }
 

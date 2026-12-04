@@ -126,6 +126,41 @@ die() {
 _gsa_prompt_input() { printf '%s' "${GSA_PROMPT_INPUT:-/dev/tty}"; }
 _gsa_interactive() { [[ -n "${GSA_PROMPT_INPUT:-}" || -t 0 ]]; }
 
+# ── Network Calls ────────────────────────────────────────────────────────────
+# Runs a command that talks to a remote (git fetch/pull/push, gh) with a time
+# limit, and without credential prompts when nobody can answer them.
+#   - SYNC_NET_TIMEOUT seconds (default 60, 0 = no limit). A timed-out call
+#     exits 124 and says so on stderr, so callers can show the reason.
+#   - Without a terminal: GIT_TERMINAL_PROMPT=0 and ssh BatchMode, so a missing
+#     credential fails at once instead of waiting for input.
+# Without `timeout` (stock macOS) the call runs unbounded; `gtimeout` from
+# coreutils is used when present.
+_gsa_net() {
+    local limit="${SYNC_NET_TIMEOUT:-60}"
+    local -a bound=()
+
+    if [[ "$limit" != "0" ]]; then
+        if command -v timeout &>/dev/null; then
+            bound=(timeout "$limit")
+        elif command -v gtimeout &>/dev/null; then
+            bound=(gtimeout "$limit")
+        fi
+    fi
+
+    local rc=0
+    if _gsa_interactive; then
+        ${bound[@]+"${bound[@]}"} "$@" || rc=$?
+    else
+        GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
+            ${bound[@]+"${bound[@]}"} "$@" || rc=$?
+    fi
+
+    if [[ "$rc" -eq 124 && ${#bound[@]} -gt 0 ]]; then
+        echo "Timed out after ${limit}s: $1 ${2:-}" >&2
+    fi
+    return "$rc"
+}
+
 # ── Cleanup Trap ─────────────────────────────────────────────────────────────
 _gsa_cleanup() {
     # Remove lock file, only while it still names this process
