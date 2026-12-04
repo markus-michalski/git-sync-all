@@ -310,7 +310,9 @@ sync_repository() {
             # In dry-run a fetch may fail against a remote we are only previewing;
             # that must not fail the run.
             log_debug "  Fetch failed (dry-run, ignored)"
-            [[ -s "$fetch_stderr" ]] && sed 's/^/    /' "$fetch_stderr" >&2
+            if [[ "${SYNC_VERBOSITY:-1}" -ge 2 && -s "$fetch_stderr" ]]; then
+                sed 's/^/    /' "$fetch_stderr" >&2
+            fi
             rm -f "$fetch_stderr"
         else
             # A failed fetch leaves a stale state; do not fall through and treat
@@ -558,9 +560,7 @@ show_status() {
             unpushed=$(count_unpushed "$repo_path")
         fi
 
-        # Note: has_unpulled_commits does a fetch, might be slow
-        # In status mode, skip the fetch for speed
-        # Users can use --verbose to include fetch
+        # Status mode does not fetch, for speed
 
         printf "%-35s %-15s %-10s %-10s %-10s\n" \
             "$(_strip_ctrl "$name")" "$(_strip_ctrl "$branch")" "$dirty" "$unpushed" "$unpulled" >&2

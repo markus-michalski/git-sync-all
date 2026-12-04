@@ -105,25 +105,6 @@ count_unpushed() {
     )
 }
 
-has_unpulled_commits() {
-    local repo_path="$1"
-    (
-        cd "$repo_path" || return 1
-        local branch upstream
-        branch=$(git rev-parse --abbrev-ref HEAD)
-        # shellcheck disable=SC1083
-        upstream=$(git rev-parse --abbrev-ref --symbolic-full-name @{u} 2>/dev/null) || return 1
-        [[ -z "$upstream" ]] && return 1
-
-        # Fetch to get latest remote state
-        _gsa_net git fetch "${SYNC_REMOTE:-origin}" "$branch" --quiet 2>/dev/null
-
-        local count
-        count=$(git log "HEAD..${upstream}" --oneline 2>/dev/null | wc -l)
-        [[ "$count" -gt 0 ]]
-    )
-}
-
 count_unpulled() {
     local repo_path="$1"
     (
@@ -266,20 +247,27 @@ sync_tags() {
 
 fetch_remote() {
     local repo_path="$1"
-    local remote="${SYNC_REMOTE:-origin}"
 
     (
         cd "$repo_path" || return 1
-        local branch
+        local branch up_remote up_ref
         branch=$(git rev-parse --abbrev-ref HEAD)
+        # Fetch what the branch's upstream really names. A branch without an
+        # upstream (never pushed, detached HEAD, empty repo) has nothing to compare
+        # against, so there is nothing to fetch and that is not a failure.
+        up_remote=$(git config --get "branch.${branch}.remote" 2>/dev/null) || up_remote=""
+        up_ref=$(git config --get "branch.${branch}.merge" 2>/dev/null) || up_ref=""
+        if [[ -z "$up_remote" || -z "$up_ref" || "$up_remote" == "." ]]; then
+            return 0
+        fi
         # Raw git (not git_cmd): a fetch only updates remote-tracking refs, so it
         # runs even in dry-run to assess state. stderr is left to propagate so the
         # caller can surface the reason when it fails.
-        _gsa_net git fetch "$remote" "$branch" --quiet
+        _gsa_net git fetch "$up_remote" "$up_ref" --quiet
     )
 }
 
-# Like has_unpulled_commits but without fetching (assumes fetch already done)
+# Checks for unpulled commits without fetching (assumes fetch already done)
 has_unpulled_commits_local() {
     local repo_path="$1"
     (

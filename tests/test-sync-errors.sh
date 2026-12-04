@@ -78,5 +78,72 @@ assert_contains "$stderr" "Push failed" "the push failure is named on stderr" ||
 # wording, which is translated under non-English locales.
 assert_contains "$stderr" "/nonexistent/path.git" "git's push error reason is surfaced on stderr" || true
 
+# Helper: run sync_repository, capture stdout in $result and stderr in $stderr.
+_sync_capture() {
+    local err_file
+    err_file="$(mktemp)"
+    result="$(sync_repository "$1" 2>"$err_file")" || true
+    stderr="$(cat "$err_file")"
+    rm -f "$err_file"
+}
+
+# ── Test: a branch without an upstream is not a fetch failure ────────────────
+echo ""
+echo "-- sync_repository: local-only branch --> clean, not failed --"
+
+_create_mock_repo "$test_dir/local-only" "clean"
+git -C "$test_dir/local-only" checkout --quiet -b feature/never-pushed
+_sync_capture "$test_dir/local-only"
+assert_eq "clean" "$result" "a branch that was never pushed is not reported as failed" || true
+
+# Even with an unreachable remote nothing is fetched for such a branch.
+git -C "$test_dir/local-only" remote set-url origin /nonexistent/path.git
+_sync_capture "$test_dir/local-only"
+assert_eq "clean" "$result" "no upstream: no fetch is attempted" || true
+
+# ── Test: the fetch follows the upstream, not the local branch name ──────────
+echo ""
+echo "-- sync_repository: upstream with another name --> clean, not failed --"
+
+_create_mock_repo "$test_dir/renamed" "clean"
+main_branch="$(git -C "$test_dir/renamed" rev-parse --abbrev-ref HEAD)"
+git -C "$test_dir/renamed" checkout --quiet -b renamed --track "origin/$main_branch"
+_sync_capture "$test_dir/renamed"
+assert_eq "clean" "$result" "a branch tracking differently named remote branch is fetched correctly" || true
+
+# ── Test: dry-run does not fail on an unreachable remote ─────────────────────
+echo ""
+echo "-- sync_repository: dry-run with unreachable remote --> not failed --"
+
+_create_mock_repo "$test_dir/dry-run-fail" "clean"
+git -C "$test_dir/dry-run-fail" remote set-url origin /nonexistent/path.git
+DRY_RUN=true
+SYNC_VERBOSITY=1
+_sync_capture "$test_dir/dry-run-fail"
+DRY_RUN=false
+SYNC_VERBOSITY=0
+assert_ne "failed" "$result" "a dry-run preview never fails the run on a fetch error" || true
+if [[ "$stderr" == *"/nonexistent/path.git"* ]]; then
+    assert_eq "quiet" "noisy" "git's error text stays out of normal dry-run output" || true
+else
+    assert_eq "quiet" "quiet" "git's error text stays out of normal dry-run output" || true
+fi
+
+# ── Test: tag-sync failure is a warning and does not fail the repo ───────────
+echo ""
+echo "-- sync_repository: tag sync failure --> warning, repo still ok --"
+
+_create_mock_repo "$test_dir/tags-fail" "clean"
+git -C "$test_dir/tags-fail" remote set-url origin /nonexistent/path.git
+git -C "$test_dir/tags-fail" checkout --quiet -b feature/no-upstream
+SYNC_TAGS=true
+SYNC_VERBOSITY=1
+_sync_capture "$test_dir/tags-fail"
+SYNC_TAGS=false
+SYNC_VERBOSITY=0
+assert_eq "clean" "$result" "a tag-sync failure alone does not fail the repo" || true
+assert_contains "$stderr" "Tag sync failed" "the tag-sync failure is shown as a warning" || true
+assert_contains "$stderr" "/nonexistent/path.git" "the tag-sync reason is shown" || true
+
 cleanup_all
 print_test_results

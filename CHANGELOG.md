@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `SYNC_PROTECT_SECRETS` and `SYNC_PROTECT_PATTERNS`: new files that look like credentials (`.env`, `*.pem`, `id_rsa`, ...) are left out of automatic commits
-
 - `SYNC_NET_TIMEOUT` (default 60 seconds, 0 = no limit): fetch, pull, push and the `gh` calls are time-limited. A repository that times out counts as failed with the reason shown. Needs `timeout` (macOS: `brew install coreutils`); without it the calls run without a limit
 
 ### Changed
-- Without a terminal (cron), git and ssh no longer wait for credentials: a missing credential fails the repository at once
+- A repository whose fetch fails now counts as failed (it used to show as clean), so the run exits with 1. A branch without an upstream is not fetched and is not a failure
+- Without a terminal (cron), git and ssh no longer wait for credentials: a missing credential fails the repository at once. An exported `GIT_SSH_COMMAND` or the repository's `core.sshCommand` is kept and only extended with `-o BatchMode=yes`; with `GIT_SSH` set, ssh is left alone
 - New files that look like credentials are no longer committed automatically by default. Set `SYNC_PROTECT_SECRETS=false` for the previous behaviour
 - A config file that is owned by another user, writable by everyone, or in a directory writable by everyone now stops the run instead of being loaded. On macOS a group-writable config file or directory (without sticky bit) is refused as well. Fix with `chmod o-w` (macOS: `chmod g-w`)
 - The lock file always lives in `${XDG_STATE_HOME:-~/.local/state}/git-sync-all` (created with mode 700), instead of `$XDG_RUNTIME_DIR` or `/tmp`, so interactive and cron runs use the same lock
@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - A failed fetch is reported as a failure with the reason, instead of showing the repository as clean. Push and tag sync failures now show the reason too
-- `--verify` cleanup shows unsaved work (uncommitted files, unpushed commits, stashes) next to each repository and asks a second time before deleting one that has any
+- `--verify` cleanup shows unsaved work (uncommitted files, commits that exist on no remote, stashes, ignored files) next to each repository and asks a second time before deleting one that has any
 - Answering `q` at a prompt now aborts the whole run: the remaining repositories are left untouched, the summary covers the processed ones, and the exit code is 130
 - Ctrl-C and SIGTERM now stop the run (exit 130 and 143) instead of cleaning up and carrying on
 - End of input (Ctrl-D) at a prompt counts as quit instead of repeating the prompt forever

@@ -155,8 +155,8 @@ validate_config() {
     esac
 
     # Validate network timeout
-    if [[ ! "${SYNC_NET_TIMEOUT:-60}" =~ ^[0-9]+$ ]]; then
-        die "Config error: SYNC_NET_TIMEOUT must be a number of seconds, 0 for no limit (got: $SYNC_NET_TIMEOUT)"
+    if [[ ! "${SYNC_NET_TIMEOUT:-60}" =~ ^[0-9]{1,5}$ ]] || [[ "$((10#${SYNC_NET_TIMEOUT:-60}))" -gt 86400 ]]; then
+        die "Config error: SYNC_NET_TIMEOUT must be a number of seconds from 0 (no limit) to 86400 (got: $SYNC_NET_TIMEOUT)"
     fi
 
     # Validate verbosity

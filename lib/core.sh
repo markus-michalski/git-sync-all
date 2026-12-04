@@ -133,26 +133,64 @@ _gsa_interactive() { [[ -n "${GSA_PROMPT_INPUT:-}" || -t 0 ]]; }
 #     exits 124 and says so on stderr, so callers can show the reason.
 #   - Without a terminal: GIT_TERMINAL_PROMPT=0 and ssh BatchMode, so a missing
 #     credential fails at once instead of waiting for input.
-# Without `timeout` (stock macOS) the call runs unbounded; `gtimeout` from
-# coreutils is used when present.
+#   - With a terminal the command stays in the foreground process group
+#     (`--foreground`), so passphrase and password prompts can still be answered
+#     and Ctrl-C reaches it.
+#   - The ssh command is extended with BatchMode, never replaced: an exported
+#     GIT_SSH_COMMAND, otherwise the repository's core.sshCommand. When GIT_SSH is
+#     set (plink and the like) the ssh command is left alone.
+# Without a working `timeout` (stock macOS) the call runs unbounded; `gtimeout`
+# from coreutils is used when present.
+
+# Prints the name of a coreutils-style timeout command, or fails. The probe
+# rejects look-alikes such as the Windows timeout.exe, which is a pause command.
+_gsa_timeout_bin() {
+    local candidate
+    for candidate in timeout gtimeout; do
+        if command -v "$candidate" &>/dev/null && "$candidate" 1 true &>/dev/null; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
 _gsa_net() {
     local limit="${SYNC_NET_TIMEOUT:-60}"
     local -a bound=()
+    local interactive=false
+    _gsa_interactive && interactive=true
 
     if [[ "$limit" != "0" ]]; then
-        if command -v timeout &>/dev/null; then
-            bound=(timeout "$limit")
-        elif command -v gtimeout &>/dev/null; then
-            bound=(gtimeout "$limit")
+        local timeout_bin
+        if timeout_bin=$(_gsa_timeout_bin); then
+            bound=("$timeout_bin")
+            [[ "$interactive" == "true" ]] && bound+=(--foreground)
+            bound+=("$limit")
+        else
+            log_debug "No timeout command found: remote calls run without a time limit"
         fi
     fi
 
     local rc=0
-    if _gsa_interactive; then
+    if [[ "$interactive" == "true" ]]; then
         ${bound[@]+"${bound[@]}"} "$@" || rc=$?
     else
-        GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
-            ${bound[@]+"${bound[@]}"} "$@" || rc=$?
+        local ssh_cmd="" ssh_base=""
+        if [[ -n "${GIT_SSH_COMMAND:-}" ]]; then
+            ssh_cmd="$GIT_SSH_COMMAND -o BatchMode=yes"
+        elif [[ -z "${GIT_SSH:-}" ]]; then
+            ssh_base=$(git config --get core.sshCommand 2>/dev/null) || ssh_base=""
+            ssh_cmd="${ssh_base:-ssh} -o BatchMode=yes"
+        fi
+
+        if [[ -n "$ssh_cmd" ]]; then
+            GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="$ssh_cmd" \
+                ${bound[@]+"${bound[@]}"} "$@" || rc=$?
+        else
+            GIT_TERMINAL_PROMPT=0 \
+                ${bound[@]+"${bound[@]}"} "$@" || rc=$?
+        fi
     fi
 
     if [[ "$rc" -eq 124 && ${#bound[@]} -gt 0 ]]; then

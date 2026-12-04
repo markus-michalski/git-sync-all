@@ -16,7 +16,11 @@ _check_gh_cli() {
         die "GitHub CLI (gh) not found. Install from https://cli.github.com/"
     fi
 
-    if ! _gsa_net gh auth status &>/dev/null; then
+    local auth_rc=0
+    _gsa_net gh auth status &>/dev/null || auth_rc=$?
+    if [[ "$auth_rc" -eq 124 ]]; then
+        die "GitHub CLI did not answer within ${SYNC_NET_TIMEOUT:-60}s. Check the network or raise SYNC_NET_TIMEOUT"
+    elif [[ "$auth_rc" -ne 0 ]]; then
         die "GitHub CLI not authenticated. Run: gh auth login"
     fi
 

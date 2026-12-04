@@ -167,6 +167,183 @@ test_dry_run_deletes_nothing() {
 }
 test_dry_run_deletes_nothing
 
+# ── Helpers for the cases below ──────────────────────────────────────────────
+_exists() { [[ -e "$1" ]] && echo true || echo false; }
+
+# Each case: a repo whose work exists nowhere else must need the 2nd confirmation.
+_assert_needs_second_confirm() {
+    local label="$1" repo="$2"
+    local input_file stats
+    input_file=$(_make_input "y" "n")
+    local -a repos=("$repo")
+    stats=$(GSA_PROMPT_INPUT="$input_file" offer_cleanup_untracked repos 2>/dev/null)
+    assert_eq "1:0:1" "$stats" "$label: kept when the 2nd confirmation is declined"
+    assert_eq "true" "$(_exists "$repo")" "$label: dir still exists"
+}
+
+# ── (g) repo without any remote, with local commits ──────────────────────────
+test_no_remote_repo_needs_second_confirm() {
+    local test_dir
+    test_dir=$(mktemp -d)
+    _TEST_DIRS+=("$test_dir")
+    create_single_mock_repo "$test_dir" "no-remote" "no-remote"
+    _assert_needs_second_confirm "repo without a remote" "$test_dir/no-remote"
+}
+test_no_remote_repo_needs_second_confirm
+
+# ── (h) current branch never pushed (no upstream) ────────────────────────────
+test_local_only_branch_needs_second_confirm() {
+    local test_dir
+    test_dir=$(mktemp -d)
+    _TEST_DIRS+=("$test_dir")
+    create_single_mock_repo "$test_dir" "local-branch" "clean"
+    git -C "$test_dir/local-branch" checkout --quiet -b feature/local-only
+    echo "x" >"$test_dir/local-branch/only-here.txt"
+    git -C "$test_dir/local-branch" add -A
+    git -C "$test_dir/local-branch" commit --quiet -m "local only"
+    _assert_needs_second_confirm "branch without an upstream" "$test_dir/local-branch"
+}
+test_local_only_branch_needs_second_confirm
+
+# ── (i) unpushed commits on ANOTHER branch, current branch is clean ──────────
+test_other_branch_commits_need_second_confirm() {
+    local test_dir
+    test_dir=$(mktemp -d)
+    _TEST_DIRS+=("$test_dir")
+    create_single_mock_repo "$test_dir" "other-branch" "clean"
+    local main_branch
+    main_branch=$(git -C "$test_dir/other-branch" rev-parse --abbrev-ref HEAD)
+    git -C "$test_dir/other-branch" checkout --quiet -b side
+    echo "x" >"$test_dir/other-branch/side.txt"
+    git -C "$test_dir/other-branch" add -A
+    git -C "$test_dir/other-branch" commit --quiet -m "side work"
+    git -C "$test_dir/other-branch" checkout --quiet "$main_branch"
+    _assert_needs_second_confirm "unpushed commits on another branch" "$test_dir/other-branch"
+}
+test_other_branch_commits_need_second_confirm
+
+# ── (j) git-ignored file (a .env is stored nowhere else) ─────────────────────
+test_ignored_file_needs_second_confirm() {
+    local test_dir
+    test_dir=$(mktemp -d)
+    _TEST_DIRS+=("$test_dir")
+    create_single_mock_repo "$test_dir" "ignored" "clean"
+    echo ".env" >>"$test_dir/ignored/.git/info/exclude"
+    echo "SECRET=1" >"$test_dir/ignored/.env"
+    _assert_needs_second_confirm "git-ignored file" "$test_dir/ignored"
+}
+test_ignored_file_needs_second_confirm
+
+# ── (k) a plain directory without .git is removable with one 'y' ─────────────
+test_non_git_dir_single_confirm() {
+    local test_dir input_file stats
+    test_dir=$(mktemp -d)
+    _TEST_DIRS+=("$test_dir")
+    mkdir -p "$test_dir/plain"
+    echo "x" >"$test_dir/plain/file.txt"
+    input_file=$(_make_input "y")
+    local -a repos=("$test_dir/plain")
+    stats=$(GSA_PROMPT_INPUT="$input_file" offer_cleanup_untracked repos 2>/dev/null)
+    assert_eq "1:1:0" "$stats" "plain directory removed with a single 'y'"
+    assert_eq "false" "$(_exists "$test_dir/plain")" "plain directory is gone"
+}
+test_non_git_dir_single_confirm
+
+# ── (l) a .git that git cannot inspect fails closed ──────────────────────────
+test_uninspectable_repo_needs_second_confirm() {
+    local test_dir
+    test_dir=$(mktemp -d)
+    _TEST_DIRS+=("$test_dir")
+    mkdir -p "$test_dir/broken"
+    echo "gitdir: /nonexistent/gitdir" >"$test_dir/broken/.git"
+    local summary
+    summary=$(_cleanup_unsaved_summary "$test_dir/broken")
+    assert_contains "$summary" "could not inspect" "an uninspectable repo is reported, not treated as safe"
+    _assert_needs_second_confirm "uninspectable repo" "$test_dir/broken"
+}
+test_uninspectable_repo_needs_second_confirm
+
+# ── (m) answers at the 2nd prompt: empty, EOF, 'yes', uppercase ──────────────
+test_second_prompt_answers() {
+    local test_dir input_file stats
+    test_dir=$(mktemp -d)
+    _TEST_DIRS+=("$test_dir")
+
+    create_single_mock_repo "$test_dir" "empty-answer" "dirty"
+    input_file=$(_make_input "y" "")
+    local -a repos=("$test_dir/empty-answer")
+    stats=$(GSA_PROMPT_INPUT="$input_file" offer_cleanup_untracked repos 2>/dev/null)
+    assert_eq "1:0:1" "$stats" "an empty answer at the 2nd prompt means No"
+    assert_eq "true" "$(_exists "$test_dir/empty-answer")" "empty answer keeps the repo"
+
+    create_single_mock_repo "$test_dir" "eof-answer" "dirty"
+    input_file=$(mktemp)
+    _TEST_DIRS+=("$input_file")
+    printf 'y\n' >"$input_file"
+    repos=("$test_dir/eof-answer")
+    stats=$(GSA_PROMPT_INPUT="$input_file" offer_cleanup_untracked repos 2>/dev/null)
+    assert_eq "true" "$(_exists "$test_dir/eof-answer")" "end of input at the 2nd prompt keeps the repo"
+
+    create_single_mock_repo "$test_dir" "upper-y" "dirty"
+    input_file=$(_make_input "y" "Y")
+    repos=("$test_dir/upper-y")
+    stats=$(GSA_PROMPT_INPUT="$input_file" offer_cleanup_untracked repos 2>/dev/null)
+    assert_eq "1:1:0" "$stats" "uppercase Y at the 2nd prompt confirms"
+}
+test_second_prompt_answers
+
+# ── (n) 'q' and end of input at the first prompt keep the repo ───────────────
+test_quit_at_first_prompt() {
+    local test_dir input_file stats
+    test_dir=$(mktemp -d)
+    _TEST_DIRS+=("$test_dir")
+    create_single_mock_repo "$test_dir" "quit-repo" "dirty"
+    input_file=$(_make_input "q")
+    local -a repos=("$test_dir/quit-repo")
+    stats=$(GSA_PROMPT_INPUT="$input_file" offer_cleanup_untracked repos 2>/dev/null)
+    assert_eq "1:0:1" "$stats" "q keeps the repo"
+    assert_eq "true" "$(_exists "$test_dir/quit-repo")" "repo still exists after q"
+
+    input_file=$(mktemp)
+    _TEST_DIRS+=("$input_file")
+    : >"$input_file"
+    stats=$(GSA_PROMPT_INPUT="$input_file" offer_cleanup_untracked repos 2>/dev/null)
+    assert_eq "true" "$(_exists "$test_dir/quit-repo")" "end of input at the 1st prompt keeps the repo"
+}
+test_quit_at_first_prompt
+
+# ── (o) two dirty repos in one run keep the answers in order ─────────────────
+test_two_repos_answer_order() {
+    local test_dir input_file stats
+    test_dir=$(mktemp -d)
+    _TEST_DIRS+=("$test_dir")
+    create_single_mock_repo "$test_dir" "first" "dirty"
+    create_single_mock_repo "$test_dir" "second" "dirty"
+    # first: y then n (kept). second: y then y (removed).
+    input_file=$(_make_input "y" "n" "y" "y")
+    local -a repos=("$test_dir/first" "$test_dir/second")
+    stats=$(GSA_PROMPT_INPUT="$input_file" offer_cleanup_untracked repos 2>/dev/null)
+    assert_eq "2:1:1" "$stats" "one repo kept, one removed"
+    assert_eq "true" "$(_exists "$test_dir/first")" "the first repo was kept"
+    assert_eq "false" "$(_exists "$test_dir/second")" "the second repo was removed"
+}
+test_two_repos_answer_order
+
+# ── (p) the summary names every kind of unsaved work, joined with ', ' ───────
+test_summary_text() {
+    local test_dir summary
+    test_dir=$(mktemp -d)
+    _TEST_DIRS+=("$test_dir")
+    create_single_mock_repo "$test_dir" "both" "unpushed"
+    echo "dirty" >"$test_dir/both/dirty.txt"
+    git -C "$test_dir/both" stash push -u -m s --quiet
+    echo "dirty again" >"$test_dir/both/dirty2.txt"
+    summary=$(_cleanup_unsaved_summary "$test_dir/both")
+    assert_contains "$summary" "1 uncommitted file(s), 1 commit(s) on no remote, 1 stash(es)" \
+        "the summary lists uncommitted files, commits and stashes with ', '"
+}
+test_summary_text
+
 # ── Cleanup & Results ────────────────────────────────────────────────────────
 cleanup_all
 print_test_results

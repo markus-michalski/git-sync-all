@@ -262,45 +262,59 @@ find_untracked_repos() {
 }
 
 # ── Describe Unsaved Work in a Repo ────────────────────────────────────────
-# Echoes a human-readable summary of unsaved work (uncommitted changes,
-# unpushed commits, stashes) for a path, or an empty string if there is none.
-# A non-empty result means "deleting this would destroy work".
+# Echoes a human-readable summary of unsaved work for a path, or an empty string
+# if there is none. A non-empty result means "deleting this would destroy work".
+# Counted: uncommitted files, commits that exist on no remote (on any local
+# branch, with or without an upstream, also in a repo without a remote), stashes,
+# and ignored files (a git-ignored .env is not stored anywhere else either).
 #
-# A plain directory that is not a git repo has no unsaved work and is treated
-# as safe (empty result) — it may be offered for removal as before.
+# A plain directory without .git has no git work and is treated as safe (empty
+# result). A directory with .git that git cannot inspect (unsafe ownership, a
+# damaged repository) is reported as such, so it never counts as safe.
 #
 # Args:
 #   $1 - repo path
 _cleanup_unsaved_summary() {
     local path="$1"
 
-    # Guard: a non-git directory cannot hold git work.
     if ! git -C "$path" rev-parse --git-dir >/dev/null 2>&1; then
+        if [[ -e "$path/.git" ]]; then
+            echo "could not inspect the repository"
+        fi
         return 0
     fi
 
     local -a parts=()
 
     if has_uncommitted_changes "$path"; then
-        parts+=("$(count_dirty_files "$path") uncommitted file(s)")
+        parts+=("$(count_dirty_files "$path" | tr -d ' ') uncommitted file(s)")
     fi
 
-    if has_unpushed_commits "$path"; then
-        parts+=("$(count_unpushed "$path") unpushed commit(s)")
+    local local_only
+    local_only=$(git -C "$path" rev-list --count HEAD --branches --not --remotes 2>/dev/null) || local_only=0
+    if [[ "${local_only:-0}" -gt 0 ]]; then
+        parts+=("${local_only} commit(s) on no remote")
     fi
 
     local stash_count
-    stash_count=$(git -C "$path" stash list 2>/dev/null | wc -l)
+    stash_count=$(git -C "$path" stash list 2>/dev/null | wc -l | tr -d ' ')
     if [[ "$stash_count" -gt 0 ]]; then
         parts+=("${stash_count} stash(es)")
     fi
 
-    if [[ ${#parts[@]} -eq 0 ]]; then
-        return 0
+    local ignored_count
+    ignored_count=$(git -C "$path" status --porcelain --ignored 2>/dev/null | grep -c '^!!' || true)
+    if [[ "${ignored_count:-0}" -gt 0 ]]; then
+        parts+=("${ignored_count} ignored file(s)/dir(s)")
     fi
 
-    local IFS=", "
-    echo "${parts[*]}"
+    local part summary=""
+    if [[ ${#parts[@]} -gt 0 ]]; then
+        for part in "${parts[@]}"; do
+            summary="${summary:+${summary}, }${part}"
+        done
+    fi
+    echo "$summary"
 }
 
 # ── Offer Cleanup of Untracked Repos ──────────────────────────────────────
@@ -351,7 +365,7 @@ offer_cleanup_untracked() {
         local unsaved
         unsaved="$(_cleanup_unsaved_summary "$path")"
         if [[ -n "$unsaved" ]]; then
-            log_warn "  ${name} has UNSAVED WORK: $(_safe_text "$unsaved")"
+            log_warn "  $(_safe_text "$name") has UNSAVED WORK: $(_safe_text "$unsaved")"
         fi
 
         local response
