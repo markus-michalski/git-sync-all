@@ -223,9 +223,27 @@ _gsa_mutex_reap() {
         fi
     elif [[ -z "$(_gsa_lock_pid "$mutex/pid")" ]] \
         && [[ -n "$(find "$mutex" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
+        _gsa_mutex_orphans "$mutex"
         rmdir "$mutex" 2>/dev/null || true
     fi
     rmdir "$guard" 2>/dev/null || true
+}
+
+# A reaper killed while it held a pid file aside leaves that file behind. If its
+# reaper is gone, the file is put back as the pid file (the next attempt then
+# judges that owner the normal way) or, if there is a pid file already, removed.
+_gsa_mutex_orphans() {
+    local mutex="$1" aside reaper
+    for aside in "$mutex"/pid.reap.*; do
+        [[ -e "$aside" ]] || continue
+        reaper="${aside##*.}"
+        _gsa_pid_alive "$reaper" && continue
+        if [[ -e "$mutex/pid" ]]; then
+            rm -f "$aside"
+        else
+            mv "$aside" "$mutex/pid" 2>/dev/null || rm -f "$aside"
+        fi
+    done
 }
 
 # A guard older than a minute belongs to a reaper that died. It is moved aside
@@ -245,9 +263,17 @@ _gsa_guard_clear() {
     fi
 }
 
+# A reaper may hold the pid file aside for a moment, which makes rmdir fail, so
+# removing is retried until the directory is gone.
 _gsa_mutex_unlock() {
-    rm -f "$1/pid"
-    rmdir "$1" 2>/dev/null || true
+    local attempt
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        rm -f "$1/pid"
+        rmdir "$1" 2>/dev/null && return 0
+        [[ -d "$1" ]] || return 0
+        sleep 0.05 2>/dev/null || sleep 1
+    done
+    return 0
 }
 
 # Everything that checks, removes or creates the lock file happens while holding
@@ -270,7 +296,7 @@ acquire_lock() {
     fi
 
     if ! _gsa_mutex_lock "$mutex"; then
-        die "Could not lock $mutex. Remove it (and $mutex.reap.*) if no other instance is running."
+        die "Could not lock $mutex. If no other instance is running, remove it (and $mutex.reap.*)."
     fi
 
     pid="$(_gsa_lock_pid "$lock_file")"

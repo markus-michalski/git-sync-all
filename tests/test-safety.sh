@@ -232,6 +232,31 @@ guard_rc=0
 _run_isolated "$home_dir" 'acquire_lock' >/dev/null || guard_rc=$?
 assert_eq "0" "$guard_rc" "old reap guard of a dead reaper is cleaned up" || true
 
+# A pid file left aside by a reaper that was killed does not block the lock
+home_dir=$(_new_home)
+state_dir="$home_dir/.local/state/git-sync-all"
+dead=$(_dead_pid)
+mkdir -p "$state_dir/git-sync-all.lock.mutex"
+echo "$dead" >"$state_dir/git-sync-all.lock.mutex/pid.reap.$dead"
+touch -t 200001010000 "$state_dir/git-sync-all.lock.mutex"
+orphan_rc=0
+_run_isolated "$home_dir" 'acquire_lock' >/dev/null || orphan_rc=$?
+assert_eq "0" "$orphan_rc" "pid file left aside by a dead reaper is cleaned up" || true
+
+# The holder's unlock removes its mutex even if a reaper had the pid file aside for a moment
+home_dir=$(_new_home)
+state_dir="$home_dir/.local/state/git-sync-all"
+mkdir -p "$state_dir/m"
+echo $$ >"$state_dir/m/pid"
+cat >"$state_dir/unlock-stub.sh" <<STUB
+( sleep 0.2; rm -f "$state_dir/m/pid.reap.1" ) &
+mv "$state_dir/m/pid" "$state_dir/m/pid.reap.1"
+_gsa_mutex_unlock "$state_dir/m"
+[[ -d "$state_dir/m" ]] && echo left || echo gone
+STUB
+unlock_out=$(_run_isolated "$home_dir" "source '$state_dir/unlock-stub.sh'" | tail -1)
+assert_eq "gone" "$unlock_out" "unlock retries while a reaper holds the pid file aside" || true
+
 # A fresh guard that took the place of an old one is not removed: the age check
 # is made on the old directory, find is stubbed to report "old" once
 home_dir=$(_new_home)
