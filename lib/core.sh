@@ -171,11 +171,34 @@ _gsa_pid_alive() {
     [[ "$1" =~ ^[0-9]+$ ]] && kill -0 "$1" 2>/dev/null
 }
 
-# Short-lived mutex: a directory (mkdir is atomic everywhere) that holds the PID
-# of its owner. A mutex whose owner no longer runs is removed (see
-# _gsa_mutex_reap).
-# $1 - mutex directory. Returns 0 when held, 1 after about 10 seconds.
+# Short-lived mutex around the checks on the lock file. Where flock(1) exists
+# (Linux) the kernel does the work and drops the lock when the process ends,
+# so nothing can be left behind. Elsewhere a directory serves as the mutex.
+# GSA_NO_FLOCK=1 forces the directory variant.
+_GSA_FLOCK_FD=""
+_gsa_flock_usable() {
+    [[ -z "${GSA_NO_FLOCK:-}" ]] && command -v flock >/dev/null 2>&1
+}
+
+# $1 - mutex path. Returns 0 when held, 1 after about 10 seconds.
 _gsa_mutex_lock() {
+    if _gsa_flock_usable; then
+        local fd
+        { exec {fd}>>"$1.flock"; } 2>/dev/null || return 1
+        if ! flock -w 10 "$fd" 2>/dev/null; then
+            exec {fd}>&-
+            return 1
+        fi
+        _GSA_FLOCK_FD="$fd"
+        return 0
+    fi
+    _gsa_dir_mutex_lock "$1"
+}
+
+# Directory variant: mkdir is atomic on local file systems of macOS and Windows.
+# The directory holds the PID of its owner. A mutex whose owner no longer runs
+# is removed (see _gsa_mutex_reap).
+_gsa_dir_mutex_lock() {
     local mutex="$1" attempt holder
     for attempt in {1..100}; do
         if mkdir "$mutex" 2>/dev/null; then
@@ -266,6 +289,12 @@ _gsa_guard_clear() {
 # A reaper may hold the pid file aside for a moment, which makes rmdir fail, so
 # removing is retried until the directory is gone.
 _gsa_mutex_unlock() {
+    if [[ -n "$_GSA_FLOCK_FD" ]]; then
+        local fd="$_GSA_FLOCK_FD"
+        _GSA_FLOCK_FD=""
+        exec {fd}>&-
+        return 0
+    fi
     local attempt
     for attempt in 1 2 3 4 5 6 7 8 9 10; do
         rm -f "$1/pid"
@@ -307,10 +336,10 @@ acquire_lock() {
     fi
 
     if ! _gsa_mutex_lock "$mutex"; then
-        die "Could not lock $mutex. If no other instance is running, remove it (and $mutex.reap.*)."
+        die "Could not lock $mutex within 10 seconds. If no other instance is running, remove it (and $mutex.reap.*)."
     fi
 
-    _gsa_sweep_guards "$mutex"
+    [[ -n "$_GSA_FLOCK_FD" ]] || _gsa_sweep_guards "$mutex"
 
     pid="$(_gsa_lock_pid "$lock_file")"
     if _gsa_pid_alive "$pid"; then

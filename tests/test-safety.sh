@@ -29,6 +29,9 @@ esac
 
 # Run a snippet in a fresh shell with the libraries loaded and an isolated HOME
 # $1 - HOME directory, $2 - snippet
+# The deterministic mutex tests exercise the directory variant
+export GSA_NO_FLOCK=1
+
 _run_isolated() {
     local home_dir="$1"
     local snippet="$2"
@@ -148,124 +151,125 @@ else
     echo "  SKIP symbolic links not available"
 fi
 
-# TEMP-DIAG: which primitives are exclusive on this machine?
-if [[ -n "${CI:-}" ]]; then
-    race_dir=$(mktemp -d)
-    echo "  PROBE kernel $(uname -r), fs $(stat -f -c %T "$race_dir"), flock: $(command -v flock || echo none)"
-    : >"$race_dir/src"
-    for prim in mkdir noclobber ln mvn; do
-        multi=0
-        for r in $(seq 1 300); do
-            for i in 1 2 3 4 5 6 7 8; do
-                case $prim in
-                    mkdir) (mkdir "$race_dir/t$r" 2>/dev/null && : >"$race_dir/w$r.$i") & ;;
-                    noclobber) (set -C; echo x >"$race_dir/t$r" 2>/dev/null && : >"$race_dir/w$r.$i") & ;;
-                    ln) (ln "$race_dir/src" "$race_dir/t$r" 2>/dev/null && : >"$race_dir/w$r.$i") & ;;
-                    mvn) (: >"$race_dir/m$r.$i"; mv -n "$race_dir/m$r.$i" "$race_dir/t$r" 2>/dev/null && [[ ! -e "$race_dir/m$r.$i" ]] && : >"$race_dir/w$r.$i") & ;;
-                esac
-            done
-            wait
-            n=$(find "$race_dir" -maxdepth 1 -name "w$r.*" | wc -l)
-            [[ "$n" -gt 1 ]] && multi=$((multi + 1))
-            rm -rf "$race_dir/t$r" "$race_dir"/w"$r".* "$race_dir"/m"$r".*
-        done
-        echo "  PROBE $prim: rounds with more than one winner: $multi / 300"
-    done
-    if command -v flock >/dev/null 2>&1; then
-        : >"$race_dir/lockfile"
-        multi=0
-        for r in $(seq 1 100); do
-            for i in 1 2 3 4 5 6 7 8; do
-                (
-                    exec 8>"$race_dir/lockfile"
-                    flock 8
-                    if mkdir "$race_dir/inside" 2>/dev/null; then
-                        sleep 0.01
-                        rmdir "$race_dir/inside"
-                    else
-                        : >"$race_dir/bad.$r.$i"
-                    fi
-                ) &
-            done
-            wait
-        done
-        echo "  PROBE flock: overlaps: $(find "$race_dir" -name 'bad.*' | wc -l) / 100 rounds x 8"
-    fi
-    rm -rf "$race_dir"
-fi
-
 # ── Lock file: parallel start ────────────────────────────────────────────────
 echo ""
 echo "-- lock file: parallel start --"
 
-for mode in fresh dead-pid empty-file dead-mutex dead-mutex-and-lock; do
-    # Left-over mutex: staggered starts (no common start signal) as a smoke test;
-    # the reaping races themselves are covered by the deterministic reap tests below
-    rounds=3
-    starts=20
-    start_wait="while [[ ! -e '@HOME@/go' ]]; do :; done;"
-    if [[ "$mode" == dead-mutex* ]]; then
-        rounds=4
-        starts=30
-        # shellcheck disable=SC2016  # evaluated by the child shell
-        start_wait='sleep 0.0$((RANDOM % 6));'
-    fi
-    trace_prefix=""
-    if [[ -n "${CI:-}" ]]; then
-        # TEMP-DIAG
-        trace_prefix='exec 9>"@T@"; BASH_XTRACEFD=9; PS4="+\${EPOCHREALTIME} \$\$ \${FUNCNAME[0]:-main}:\${LINENO}: "; set -x; '
-    fi
-    for round in $(seq 1 "$rounds"); do
-        home_dir=$(_new_home)
-        state_dir="$home_dir/.local/state/git-sync-all"
-        mkdir -p "$state_dir"
-        case "$mode" in
-            dead-pid) _dead_pid >"$state_dir/git-sync-all.lock" ;;
-            empty-file) : >"$state_dir/git-sync-all.lock" ;;
-            dead-mutex | dead-mutex-and-lock)
-                mkdir "$state_dir/git-sync-all.lock.mutex"
-                _dead_pid >"$state_dir/git-sync-all.lock.mutex/pid"
-                [[ "$mode" == "dead-mutex-and-lock" ]] && _dead_pid >"$state_dir/git-sync-all.lock"
-                ;;
-        esac
-
-        # Every instance that gets the lock enters a section that only one may
-        # be in at a time. A second one inside at the same moment is an overlap.
-        # Late instances may legitimately get the lock after the first one has
-        # finished, so the number of winners is not fixed. All instances wait
-        # for a start signal so that they run into the lock at the same moment.
-        pids=()
-        for i in $(seq 1 "$starts"); do
-            env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME HOME="$home_dir" \
-                bash -c "${trace_prefix//@T@/$home_dir/trace.$i}source '$PROJECT_DIR/lib/core.sh'; ${start_wait//@HOME@/$home_dir} acquire_lock; if mkdir '$home_dir/inside' 2>/dev/null; then echo WIN; sleep 0.3; rmdir '$home_dir/inside'; else echo OVERLAP; fi" \
-                >"$home_dir/out.$i" 2>&1 &
-            pids+=($!)
+# The directory mutex relies on mkdir creating a directory for exactly one of
+# several simultaneous callers. Some kernels (seen on GitHub runners with Linux 7.0)
+# let several callers succeed; the directory variant cannot be tested there.
+_mkdir_is_exclusive() {
+    local dir round i wins
+    dir=$(mktemp -d)
+    for round in $(seq 1 100); do
+        for i in 1 2 3 4 5 6 7 8; do
+            (mkdir "$dir/t$round" 2>/dev/null && : >"$dir/w$round.$i") &
         done
-        sleep 0.5
-        touch "$home_dir/go"
-        wait "${pids[@]}" 2>/dev/null || true
-
-        overlaps=$(cat "$home_dir"/out.* | grep -c '^OVERLAP$' || true)
-        winners=$(cat "$home_dir"/out.* | grep -c '^WIN$' || true)
-        if [[ "$overlaps" != "0" || "$winners" -lt 1 ]]; then
-            echo "  --- instance output ($mode, round $round) ---"
-            for f in "$home_dir"/out.*; do
-                printf '  %s: %s\n' "${f##*/}" "$(tr '\n' ' ' <"$f")"
-            done
-            find "$state_dir" -mindepth 1 | sed 's/^/  /'
-            if [[ -n "${CI:-}" ]]; then
-                # TEMP-DIAG
-                for f in "$home_dir"/trace.*; do
-                    echo "  === ${f##*/}"
-                    grep -E '(_gsa_|acquire_lock|_gsa_cleanup)' "$f" | sed 's/^/  /' | head -260
-                done
-            fi
-            assert_eq "0 overlaps, at least 1 winner" "$overlaps overlaps, $winners winners" \
-                "parallel starts never overlap ($mode, round $round)" || true
+        wait
+        wins=$(find "$dir" -maxdepth 1 -name "w$round.*" | wc -l)
+        if [[ "$wins" -gt 1 ]]; then
+            rm -rf "$dir"
+            return 1
         fi
     done
-    assert_eq "ok" "ok" "$rounds rounds of $starts parallel starts without overlap ($mode)" || true
+    rm -rf "$dir"
+    return 0
+}
+
+for lockmode in flock dir; do
+    if [[ "$lockmode" == flock ]]; then
+        if ! command -v flock >/dev/null 2>&1; then
+            echo "  SKIP parallel starts with flock: flock not installed"
+            continue
+        fi
+        nf_env=()
+        modes="fresh dead-pid empty-file"
+    else
+        if ! _mkdir_is_exclusive; then
+            echo "  SKIP parallel starts with the directory mutex: mkdir is not exclusive on this system"
+            continue
+        fi
+        nf_env=(GSA_NO_FLOCK=1)
+        modes="fresh dead-pid empty-file dead-mutex dead-mutex-and-lock"
+    fi
+    for mode in $modes; do
+        # Left-over mutex: staggered starts (no common start signal) as a smoke test;
+        # the reaping races themselves are covered by the deterministic reap tests below
+        rounds=3
+        starts=20
+        start_wait="while [[ ! -e '@HOME@/go' ]]; do :; done;"
+        if [[ "$mode" == dead-mutex* ]]; then
+            rounds=4
+            starts=30
+            # shellcheck disable=SC2016  # evaluated by the child shell
+            start_wait='sleep 0.0$((RANDOM % 6));'
+        fi
+        for round in $(seq 1 "$rounds"); do
+            home_dir=$(_new_home)
+            state_dir="$home_dir/.local/state/git-sync-all"
+            mkdir -p "$state_dir"
+            case "$mode" in
+                dead-pid) _dead_pid >"$state_dir/git-sync-all.lock" ;;
+                empty-file) : >"$state_dir/git-sync-all.lock" ;;
+                dead-mutex | dead-mutex-and-lock)
+                    mkdir "$state_dir/git-sync-all.lock.mutex"
+                    _dead_pid >"$state_dir/git-sync-all.lock.mutex/pid"
+                    [[ "$mode" == "dead-mutex-and-lock" ]] && _dead_pid >"$state_dir/git-sync-all.lock"
+                    ;;
+            esac
+
+            # Every instance that gets the lock enters a section that only one may
+            # be in at a time. A second one inside at the same moment is an overlap.
+            # Late instances may legitimately get the lock after the first one has
+            # finished, so the number of winners is not fixed. All instances wait
+            # for a start signal so that they run into the lock at the same moment.
+            pids=()
+            for i in $(seq 1 "$starts"); do
+                env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME -u GSA_NO_FLOCK "${nf_env[@]}" HOME="$home_dir" \
+                    bash -c "source '$PROJECT_DIR/lib/core.sh'; ${start_wait//@HOME@/$home_dir} acquire_lock; if mkdir '$home_dir/inside' 2>/dev/null; then echo WIN; sleep 0.3; rmdir '$home_dir/inside'; else echo OVERLAP; fi" \
+                    >"$home_dir/out.$i" 2>&1 &
+                pids+=($!)
+            done
+            sleep 0.5
+            touch "$home_dir/go"
+            wait "${pids[@]}" 2>/dev/null || true
+
+            overlaps=$(cat "$home_dir"/out.* | grep -c '^OVERLAP$' || true)
+            winners=$(cat "$home_dir"/out.* | grep -c '^WIN$' || true)
+            if [[ "$overlaps" != "0" || "$winners" -lt 1 ]]; then
+                assert_eq "0 overlaps, at least 1 winner" "$overlaps overlaps, $winners winners" \
+                    "parallel starts never overlap ($lockmode, $mode, round $round)" || true
+            fi
+        done
+        assert_eq "ok" "ok" "$rounds rounds of $starts parallel starts without overlap ($lockmode, $mode)" || true
+    done
 done
+
+# flock variant: a second instance is refused while the first runs, and a
+# killed instance leaves nothing that blocks the next start
+if command -v flock >/dev/null 2>&1; then
+    home_dir=$(_new_home)
+    env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME -u GSA_NO_FLOCK HOME="$home_dir" \
+        bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock; sleep 30" >/dev/null 2>&1 &
+    holder_pid=$!
+    for _ in $(seq 1 50); do
+        [[ -s "$home_dir/.local/state/git-sync-all/git-sync-all.lock" ]] && break
+        sleep 0.1
+    done
+    second_rc=0
+    second_out=$(env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME -u GSA_NO_FLOCK HOME="$home_dir" \
+        bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock" 2>&1) || second_rc=$?
+    assert_ne "0" "$second_rc" "flock: second instance is refused while the first runs" || true
+    assert_contains "$second_out" "Another instance is running (PID $holder_pid)" "flock: refusal names the running instance" || true
+    kill -9 "$holder_pid" 2>/dev/null || true
+    wait "$holder_pid" 2>/dev/null || true
+    third_rc=0
+    env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME -u GSA_NO_FLOCK HOME="$home_dir" \
+        bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock" >/dev/null 2>&1 || third_rc=$?
+    assert_eq "0" "$third_rc" "flock: a killed instance leaves nothing that blocks the next start" || true
+else
+    echo "  SKIP flock variant: flock not installed"
+fi
 
 # Lock path is a directory: refused, nothing is placed inside it
 home_dir=$(_new_home)
