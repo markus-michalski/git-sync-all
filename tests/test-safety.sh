@@ -211,7 +211,7 @@ for mode in fresh dead-pid empty-file dead-mutex dead-mutex-and-lock; do
                 # TEMP-DIAG
                 for f in "$home_dir"/trace.*; do
                     echo "  === ${f##*/}"
-                    grep -vE 'EPOCHREALTIME|^\+.*(sleep|\[\[ -n "" \]\])' "$f" | sed 's/^/  /' | head -260
+                    grep -E '(_gsa_|acquire_lock|_gsa_cleanup)' "$f" | sed 's/^/  /' | head -260
                 done
             fi
             assert_eq "0 overlaps, at least 1 winner" "$overlaps overlaps, $winners winners" \
