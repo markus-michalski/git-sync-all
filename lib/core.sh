@@ -226,7 +226,10 @@ _gsa_mutex_reap() {
         && [[ -n "$(find "$mutex" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
         _gsa_mutex_orphans "$mutex"
         # an empty pid file: its creator died before writing the PID
-        [[ -s "$mutex/pid" ]] || rm -f "$mutex/pid"
+        # (only if the file itself is old, so a holder still writing is never hit)
+        if [[ ! -s "$mutex/pid" && -n "$(find "$mutex/pid" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
+            rm -f "$mutex/pid"
+        fi
         rmdir "$mutex" 2>/dev/null || true
     fi
     rmdir "$guard" 2>/dev/null || true
@@ -273,6 +276,17 @@ _gsa_mutex_unlock() {
     return 0
 }
 
+# Empty reap guards older than a minute belong to reapers that died after their
+# mutex was gone; nothing else would ever remove them. rmdir only takes empty ones.
+_gsa_sweep_guards() {
+    local guard
+    for guard in "$1".reap.*; do
+        if [[ -d "$guard" && -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
+            rmdir "$guard" 2>/dev/null || true
+        fi
+    done
+}
+
 # Everything that checks, removes or creates the lock file happens while holding
 # the mutex, so two starting instances can never both get the lock.
 acquire_lock() {
@@ -295,6 +309,8 @@ acquire_lock() {
     if ! _gsa_mutex_lock "$mutex"; then
         die "Could not lock $mutex. If no other instance is running, remove it (and $mutex.reap.*)."
     fi
+
+    _gsa_sweep_guards "$mutex"
 
     pid="$(_gsa_lock_pid "$lock_file")"
     if _gsa_pid_alive "$pid"; then

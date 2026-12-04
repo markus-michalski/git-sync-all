@@ -253,6 +253,24 @@ empty_rc=0
 _run_isolated "$home_dir" 'acquire_lock' >/dev/null || empty_rc=$?
 assert_eq "0" "$empty_rc" "old mutex with an empty pid file is cleaned up" || true
 
+# An old guard of a reaper that died after its mutex was gone is swept; a fresh one stays
+home_dir=$(_new_home)
+state_dir="$home_dir/.local/state/git-sync-all"
+mkdir -p "$state_dir/git-sync-all.lock.mutex.reap.111" "$state_dir/git-sync-all.lock.mutex.reap.222"
+touch -t 200001010000 "$state_dir/git-sync-all.lock.mutex.reap.111"
+_run_isolated "$home_dir" 'acquire_lock' >/dev/null || true
+assert_eq "no" "$([[ -d "$state_dir/git-sync-all.lock.mutex.reap.111" ]] && echo yes || echo no)" "old orphaned reap guard is swept" || true
+assert_eq "yes" "$([[ -d "$state_dir/git-sync-all.lock.mutex.reap.222" ]] && echo yes || echo no)" "fresh reap guard is not swept" || true
+
+# A fresh empty pid file in an old mutex (a holder still writing) is not removed
+home_dir=$(_new_home)
+state_dir="$home_dir/.local/state/git-sync-all"
+mkdir -p "$state_dir/m2"
+: >"$state_dir/m2/pid"
+touch -t 200001010000 "$state_dir/m2"
+_run_isolated "$home_dir" "_gsa_mutex_reap '$state_dir/m2' ''" >/dev/null || true
+assert_eq "yes" "$([[ -e "$state_dir/m2/pid" ]] && echo yes || echo no)" "a fresh empty pid file is not removed by the reaper" || true
+
 # A pid file left aside by a reaper that was killed does not block the lock
 home_dir=$(_new_home)
 state_dir="$home_dir/.local/state/git-sync-all"
