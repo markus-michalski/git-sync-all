@@ -189,10 +189,20 @@ _gsa_mutex_lock() {
     if _gsa_flock_usable; then
         local fd attempt
         { exec {fd}>>"$1.flock"; } 2>/dev/null || return 2
+        local rc
         for attempt in {1..100}; do
-            if flock -n "$fd" 2>/dev/null; then
+            rc=0
+            flock -n "$fd" 2>/dev/null || rc=$?
+            if [[ "$rc" -eq 0 ]]; then
                 _GSA_FLOCK_FD="$fd"
                 return 0
+            fi
+            if [[ "$rc" -ne 1 ]]; then
+                # flock itself failed (for example a file system without lock
+                # support), which is not another instance holding the lock
+                exec {fd}>&-
+                _gsa_dir_mutex_lock "$1"
+                return
             fi
             sleep 0.1 2>/dev/null || sleep 1
         done

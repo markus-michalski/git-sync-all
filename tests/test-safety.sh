@@ -252,6 +252,12 @@ if command -v flock >/dev/null 2>&1; then
     env -u GSA_NO_FLOCK HOME="$home_dir" bash -c "source '$PROJECT_DIR/lib/core.sh'; flock() { [[ \"\$1\" == -n ]] || { echo \"flock: invalid option -- \$1\" >&2; return 1; }; command flock \"\$@\"; }; acquire_lock" >/dev/null 2>&1 || busybox_rc=$?
     assert_eq "0" "$busybox_rc" "flock without -w (BusyBox) is supported" || true
 
+    # flock itself fails (no lock support on the file system): the directory mutex takes over
+    home_dir=$(_new_home)
+    broken_rc=0
+    env -u GSA_NO_FLOCK HOME="$home_dir" bash -c "source '$PROJECT_DIR/lib/core.sh'; flock() { return 65; }; acquire_lock" >/dev/null 2>&1 || broken_rc=$?
+    assert_eq "0" "$broken_rc" "a failing flock falls back to the directory mutex" || true
+
     # The lock file of the mutex cannot be opened: clear message, no waiting
     home_dir=$(_new_home)
     mkdir -p "$home_dir/.local/state/git-sync-all/git-sync-all.lock.mutex.flock"
