@@ -153,13 +153,13 @@ echo ""
 echo "-- lock file: parallel start --"
 
 for mode in fresh dead-pid empty-file dead-mutex dead-mutex-and-lock; do
-    # Left-over mutex: staggered starts (no common start signal), since the
-    # reaping races only show when instances arrive one after another
+    # Left-over mutex: staggered starts (no common start signal) as a smoke test;
+    # the reaping races themselves are covered by the deterministic reap tests below
     rounds=3
     starts=20
     start_wait="while [[ ! -e '@HOME@/go' ]]; do :; done;"
     if [[ "$mode" == dead-mutex* ]]; then
-        rounds=8
+        rounds=4
         starts=30
         # shellcheck disable=SC2016  # evaluated by the child shell
         start_wait='sleep 0.0$((RANDOM % 6));'
@@ -507,7 +507,7 @@ RUN
     assert_contains "$pty_out" "Removed: remove-me" "cleanup prompt: y reports the removal" || true
     assert_eq "no" "$([[ -e "$pty_dir/remove-me" ]] && echo yes || echo no)" "cleanup prompt: y removes only the chosen directory" || true
     assert_eq "yes" "$([[ -d "$pty_dir/keep-me" ]] && echo yes || echo no)" "cleanup prompt: the kept directory is still there" || true
-    assert_contains "$pty_out" "odd?name" "cleanup prompt: control characters in the name are replaced" || true
+    assert_contains "$pty_out" "$pty_dir/odd?name) [y/n/q]" "cleanup prompt: the prompt line shows name and path with control characters replaced" || true
 else
     echo "  SKIP cleanup prompt needs script(1) and a POSIX system"
 fi
