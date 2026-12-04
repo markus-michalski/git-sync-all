@@ -153,7 +153,18 @@ echo ""
 echo "-- lock file: parallel start --"
 
 for mode in fresh dead-pid empty-file dead-mutex dead-mutex-and-lock; do
-    for round in 1 2 3; do
+    # Left-over mutex: staggered starts (no common start signal), since the
+    # reaping races only show when instances arrive one after another
+    rounds=3
+    starts=20
+    start_wait="while [[ ! -e '@HOME@/go' ]]; do :; done;"
+    if [[ "$mode" == dead-mutex* ]]; then
+        rounds=8
+        starts=30
+        # shellcheck disable=SC2016  # evaluated by the child shell
+        start_wait='sleep 0.0$((RANDOM % 6));'
+    fi
+    for round in $(seq 1 "$rounds"); do
         home_dir=$(_new_home)
         state_dir="$home_dir/.local/state/git-sync-all"
         mkdir -p "$state_dir"
@@ -173,9 +184,9 @@ for mode in fresh dead-pid empty-file dead-mutex dead-mutex-and-lock; do
         # finished, so the number of winners is not fixed. All instances wait
         # for a start signal so that they run into the lock at the same moment.
         pids=()
-        for i in $(seq 1 20); do
+        for i in $(seq 1 "$starts"); do
             env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME HOME="$home_dir" \
-                bash -c "source '$PROJECT_DIR/lib/core.sh'; while [[ ! -e '$home_dir/go' ]]; do :; done; acquire_lock; if mkdir '$home_dir/inside' 2>/dev/null; then echo WIN; sleep 0.3; rmdir '$home_dir/inside'; else echo OVERLAP; fi" \
+                bash -c "source '$PROJECT_DIR/lib/core.sh'; ${start_wait//@HOME@/$home_dir} acquire_lock; if mkdir '$home_dir/inside' 2>/dev/null; then echo WIN; sleep 0.3; rmdir '$home_dir/inside'; else echo OVERLAP; fi" \
                 >"$home_dir/out.$i" 2>&1 &
             pids+=($!)
         done
@@ -190,7 +201,7 @@ for mode in fresh dead-pid empty-file dead-mutex dead-mutex-and-lock; do
                 "parallel starts never overlap ($mode, round $round)" || true
         fi
     done
-    assert_eq "ok" "ok" "3 rounds of 20 parallel starts without overlap ($mode)" || true
+    assert_eq "ok" "ok" "$rounds rounds of $starts parallel starts without overlap ($mode)" || true
 done
 
 # Lock path is a directory: refused, nothing is placed inside it
@@ -257,25 +268,17 @@ STUB
 unlock_out=$(_run_isolated "$home_dir" "source '$state_dir/unlock-stub.sh'" | tail -1)
 assert_eq "gone" "$unlock_out" "unlock retries while a reaper holds the pid file aside" || true
 
-# A fresh guard that took the place of an old one is not removed: the age check
-# is made on the old directory, find is stubbed to report "old" once
+# Clearing an old guard leaves nothing behind
 home_dir=$(_new_home)
 state_dir="$home_dir/.local/state/git-sync-all"
-mkdir -p "$state_dir/guard-race"
-cat >"$state_dir/stub.sh" <<STUB
-find() {
-    if [[ ! -e "$state_dir/seen" ]]; then
-        : >"$state_dir/seen"
-        echo old
-    else
-        command find "\$@"
-    fi
-}
-_gsa_guard_clear "$state_dir/guard-race"
-[[ -d "$state_dir/guard-race" ]] && echo kept || echo removed
-STUB
-fresh_out=$(_run_isolated "$home_dir" "source '$state_dir/stub.sh'" | tail -1)
-assert_eq "kept" "$fresh_out" "a fresh guard that replaced an old one is put back" || true
+mkdir -p "$state_dir/guard-old"
+touch -t 200001010000 "$state_dir/guard-old"
+_run_isolated "$home_dir" "_gsa_guard_clear '$state_dir/guard-old'" >/dev/null || true
+assert_eq "0" "$(find "$state_dir" -mindepth 1 | wc -l | tr -d ' ')" "clearing an old guard leaves no folder behind" || true
+# A fresh guard is not touched
+mkdir -p "$state_dir/guard-new"
+_run_isolated "$home_dir" "_gsa_guard_clear '$state_dir/guard-new'" >/dev/null || true
+assert_eq "yes" "$([[ -d "$state_dir/guard-new" ]] && echo yes || echo no)" "a fresh guard is left alone" || true
 
 # Two reapers of the same dead owner cannot remove a mutex that a new holder took:
 # its pid file names a live process, so it is left alone
@@ -284,7 +287,7 @@ state_dir="$home_dir/.local/state/git-sync-all"
 dead=$(_dead_pid)
 mkdir -p "$state_dir/git-sync-all.lock.mutex"
 echo $$ >"$state_dir/git-sync-all.lock.mutex/pid"
-reap_out=$(_run_isolated "$home_dir" "_gsa_mutex_reap '$state_dir/git-sync-all.lock.mutex' '$dead'; cat '$state_dir/git-sync-all.lock.mutex/pid'" | tail -1)
+reap_out=$(_run_isolated "$home_dir" "_gsa_mutex_reap '$state_dir/git-sync-all.lock.mutex' '$dead'; cat '$state_dir/git-sync-all.lock.mutex/pid' 2>/dev/null || echo missing" | tail -1)
 assert_eq "$$" "$reap_out" "mutex of a new holder survives a reap for the old owner" || true
 
 # ── Config file checks ───────────────────────────────────────────────────────
@@ -339,7 +342,7 @@ if [[ "$_posix_perms" == "true" ]]; then
     # macOS rules, with a stubbed stat: file 600, directory mode given below
     # shellcheck disable=SC2016  # the stub body is evaluated later, inside the isolated shell
     mac_stub='stat() { local last="${*: -1}"; case "$*" in *%u*) id -u ;; *) if [[ "$last" == "'"$home_dir"'/config.conf" ]]; then echo 600; else echo "$DIR_MODE"; fi ;; esac; }'
-    mac_sticky_out=$(_run_isolated "$home_dir" "OSTYPE=darwin23; DIR_MODE=1777; $mac_stub; load_config '$home_dir/config.conf'; echo \"depth=\$SYNC_SCAN_DEPTH\"" | tail -1)
+    mac_sticky_out=$(_run_isolated "$home_dir" "OSTYPE=darwin23; DIR_MODE=1777; $mac_stub; load_config '$home_dir/config.conf'; echo \"depth=\$SYNC_SCAN_DEPTH\"" 2>&1 | tail -1) || true
     assert_eq "depth=4" "$mac_sticky_out" "macOS: sticky shared directory (1777) is accepted" || true
 
     mac_group_rc=0
@@ -451,6 +454,35 @@ untracked=("$test_dir/$odd_name" '/tmp/x\033[31my')
 cleanup_out=$(SYNC_VERBOSITY=1 offer_cleanup_untracked untracked 2>&1 </dev/null) || true
 assert_eq "no" "$(_has_esc "$cleanup_out")" "cleanup list contains no escape characters" || true
 assert_contains "$cleanup_out" '/tmp/x\033[31my' "cleanup list shows backslashes literally" || true
+
+# Interactive prompt: needs a terminal (the answers are read from /dev/tty)
+if command -v script >/dev/null 2>&1 && [[ "$_posix_perms" == "true" ]] && script -qec true /dev/null >/dev/null 2>&1; then
+    pty_dir="$test_dir/pty"
+    mkdir -p "$pty_dir/keep-me" "$pty_dir/remove-me" "$pty_dir/odd"$'\r'"name"
+    cat >"$pty_dir/run.sh" <<RUN
+source "$PROJECT_DIR/lib/core.sh"
+source "$PROJECT_DIR/lib/inventory.sh"
+SYNC_VERBOSITY=1
+repos=("$pty_dir/keep-me" "$pty_dir/remove-me" "$pty_dir/odd"\$'\r'"name")
+stats=\$(offer_cleanup_untracked repos)
+echo "stats=\$stats"
+RUN
+    pty_out=$({
+        for answer in n y n; do
+            sleep 0.4
+            echo "$answer"
+        done
+        sleep 0.6
+    } | script -qec "bash '$pty_dir/run.sh'" /dev/null 2>&1) || true
+    assert_contains "$pty_out" "Kept: keep-me" "cleanup prompt: n keeps the directory" || true
+    assert_contains "$pty_out" "stats=3:1:2" "cleanup prompt: the result counts one removed and two kept" || true
+    assert_contains "$pty_out" "Removed: remove-me" "cleanup prompt: y reports the removal" || true
+    assert_eq "no" "$([[ -e "$pty_dir/remove-me" ]] && echo yes || echo no)" "cleanup prompt: y removes only the chosen directory" || true
+    assert_eq "yes" "$([[ -d "$pty_dir/keep-me" ]] && echo yes || echo no)" "cleanup prompt: the kept directory is still there" || true
+    assert_contains "$pty_out" "odd?name" "cleanup prompt: control characters in the name are replaced" || true
+else
+    echo "  SKIP cleanup prompt needs script(1) and a POSIX system"
+fi
 
 gh() { return 0; }
 issue_repos=("$odd_name")

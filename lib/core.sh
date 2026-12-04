@@ -247,20 +247,14 @@ _gsa_mutex_orphans() {
 }
 
 # A guard older than a minute belongs to a reaper that died. It is moved aside
-# (atomic, so only one waiter gets it) and its age is checked again, because
-# the path may meanwhile hold a fresh guard of a live reaper: that one is put
-# back. The next attempt retries.
+# (atomic, so only one waiter gets it) and removed; the next attempt retries.
+# If the path held a live reaper's fresh guard instead, that reaper loses its
+# exclusion, which is harmless: see _gsa_mutex_reap.
 _gsa_guard_clear() {
     local guard="$1" aside="$1.stale.$$"
     [[ -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]] || return 0
     mv "$guard" "$aside" 2>/dev/null || return 0
-    if [[ -n "$(find "$aside" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
-        rmdir "$aside" 2>/dev/null || true
-    elif [[ ! -e "$guard" ]]; then
-        mv "$aside" "$guard" 2>/dev/null || rmdir "$aside" 2>/dev/null || true
-    else
-        rmdir "$aside" 2>/dev/null || true
-    fi
+    rmdir "$aside" 2>/dev/null || true
 }
 
 # A reaper may hold the pid file aside for a moment, which makes rmdir fail, so
