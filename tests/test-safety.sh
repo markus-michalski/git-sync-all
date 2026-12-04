@@ -164,6 +164,11 @@ for mode in fresh dead-pid empty-file dead-mutex dead-mutex-and-lock; do
         # shellcheck disable=SC2016  # evaluated by the child shell
         start_wait='sleep 0.0$((RANDOM % 6));'
     fi
+    trace_prefix=""
+    if [[ -n "${CI:-}" ]]; then
+        # TEMP-DIAG
+        trace_prefix='exec 9>"@T@"; BASH_XTRACEFD=9; PS4="+\${EPOCHREALTIME} \$\$ \${FUNCNAME[0]:-main}:\${LINENO}: "; set -x; '
+    fi
     for round in $(seq 1 "$rounds"); do
         home_dir=$(_new_home)
         state_dir="$home_dir/.local/state/git-sync-all"
@@ -186,7 +191,7 @@ for mode in fresh dead-pid empty-file dead-mutex dead-mutex-and-lock; do
         pids=()
         for i in $(seq 1 "$starts"); do
             env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME HOME="$home_dir" \
-                bash -c "source '$PROJECT_DIR/lib/core.sh'; ${start_wait//@HOME@/$home_dir} acquire_lock; if mkdir '$home_dir/inside' 2>/dev/null; then echo WIN; sleep 0.3; rmdir '$home_dir/inside'; else echo OVERLAP; fi" \
+                bash -c "${trace_prefix//@T@/$home_dir/trace.$i}source '$PROJECT_DIR/lib/core.sh'; ${start_wait//@HOME@/$home_dir} acquire_lock; if mkdir '$home_dir/inside' 2>/dev/null; then echo WIN; sleep 0.3; rmdir '$home_dir/inside'; else echo OVERLAP; fi" \
                 >"$home_dir/out.$i" 2>&1 &
             pids+=($!)
         done
@@ -202,6 +207,13 @@ for mode in fresh dead-pid empty-file dead-mutex dead-mutex-and-lock; do
                 printf '  %s: %s\n' "${f##*/}" "$(tr '\n' ' ' <"$f")"
             done
             find "$state_dir" -mindepth 1 | sed 's/^/  /'
+            if [[ -n "${CI:-}" ]]; then
+                # TEMP-DIAG
+                for f in "$home_dir"/trace.*; do
+                    echo "  === ${f##*/}"
+                    grep -vE 'EPOCHREALTIME|^\+.*(sleep|\[\[ -n "" \]\])' "$f" | sed 's/^/  /' | head -260
+                done
+            fi
             assert_eq "0 overlaps, at least 1 winner" "$overlaps overlaps, $winners winners" \
                 "parallel starts never overlap ($mode, round $round)" || true
         fi
