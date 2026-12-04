@@ -148,19 +148,49 @@ else
     echo "  SKIP symbolic links not available"
 fi
 
-# TEMP-DIAG: is mkdir exclusive on this machine?
+# TEMP-DIAG: which primitives are exclusive on this machine?
 if [[ -n "${CI:-}" ]]; then
     race_dir=$(mktemp -d)
-    multi=0
-    for r in $(seq 1 300); do
-        for i in 1 2 3 4 5 6 7 8; do
-            (mkdir "$race_dir/d$r" 2>/dev/null && : >"$race_dir/d$r.win.$i") &
+    echo "  PROBE kernel $(uname -r), fs $(stat -f -c %T "$race_dir"), flock: $(command -v flock || echo none)"
+    : >"$race_dir/src"
+    for prim in mkdir noclobber ln mvn; do
+        multi=0
+        for r in $(seq 1 300); do
+            for i in 1 2 3 4 5 6 7 8; do
+                case $prim in
+                    mkdir) (mkdir "$race_dir/t$r" 2>/dev/null && : >"$race_dir/w$r.$i") & ;;
+                    noclobber) (set -C; echo x >"$race_dir/t$r" 2>/dev/null && : >"$race_dir/w$r.$i") & ;;
+                    ln) (ln "$race_dir/src" "$race_dir/t$r" 2>/dev/null && : >"$race_dir/w$r.$i") & ;;
+                    mvn) (: >"$race_dir/m$r.$i"; mv -n "$race_dir/m$r.$i" "$race_dir/t$r" 2>/dev/null && [[ ! -e "$race_dir/m$r.$i" ]] && : >"$race_dir/w$r.$i") & ;;
+                esac
+            done
+            wait
+            n=$(find "$race_dir" -maxdepth 1 -name "w$r.*" | wc -l)
+            [[ "$n" -gt 1 ]] && multi=$((multi + 1))
+            rm -rf "$race_dir/t$r" "$race_dir"/w"$r".* "$race_dir"/m"$r".*
         done
-        wait
-        n=$(find "$race_dir" -maxdepth 1 -name "d$r.win.*" | wc -l)
-        [[ "$n" -gt 1 ]] && multi=$((multi + 1))
+        echo "  PROBE $prim: rounds with more than one winner: $multi / 300"
     done
-    echo "  MKDIR-RACE: rounds with more than one winner: $multi / 300 ($(uname -r), fs: $(stat -f -c %T "$race_dir"))"
+    if command -v flock >/dev/null 2>&1; then
+        : >"$race_dir/lockfile"
+        multi=0
+        for r in $(seq 1 100); do
+            for i in 1 2 3 4 5 6 7 8; do
+                (
+                    exec 8>"$race_dir/lockfile"
+                    flock 8
+                    if mkdir "$race_dir/inside" 2>/dev/null; then
+                        sleep 0.01
+                        rmdir "$race_dir/inside"
+                    else
+                        : >"$race_dir/bad.$r.$i"
+                    fi
+                ) &
+            done
+            wait
+        done
+        echo "  PROBE flock: overlaps: $(find "$race_dir" -name 'bad.*' | wc -l) / 100 rounds x 8"
+    fi
     rm -rf "$race_dir"
 fi
 
