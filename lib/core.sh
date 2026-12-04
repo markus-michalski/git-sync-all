@@ -132,7 +132,20 @@ _gsa_cleanup() {
         rm -rf "$file" 2>/dev/null || true
     done
 }
-trap _gsa_cleanup EXIT INT TERM
+
+# On INT/TERM: stop the run with the signal's conventional exit code
+# (128 + signal number). The EXIT trap below then runs _gsa_cleanup exactly
+# once. Without this, the EXIT-only handler cleaned up but execution resumed
+# after the signal, so the run continued and cleanup ran a second time.
+_gsa_on_signal() {
+    local signum="$1"
+    trap - INT TERM # no re-entry while we are already exiting
+    exit $((128 + signum))
+}
+
+trap _gsa_cleanup EXIT
+trap '_gsa_on_signal 2' INT
+trap '_gsa_on_signal 15' TERM
 
 # ── Dependency Check ─────────────────────────────────────────────────────────
 check_dependencies() {
