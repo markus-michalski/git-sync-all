@@ -79,7 +79,7 @@ show_issues() {
 
         if [[ -z "$repo_path" ]]; then
             printf '%-35s %b%s%b\n' "$(_strip_ctrl "$repo_name")" "${YELLOW:-}" "not found" "${NC:-}" >&2
-            ((skipped++))
+            skipped=$((skipped + 1))
             continue
         fi
 
@@ -89,7 +89,7 @@ show_issues() {
 
         if [[ -z "$gh_repo" ]]; then
             printf '%-35s %b%s%b\n' "$(_strip_ctrl "$repo_name")" "${YELLOW:-}" "not on GitHub" "${NC:-}" >&2
-            ((skipped++))
+            skipped=$((skipped + 1))
             continue
         fi
 
@@ -106,8 +106,8 @@ show_issues() {
 
         if [[ "$count" -gt 0 ]]; then
             printf '%-35s %b%s%b\n' "$(_strip_ctrl "$repo_name")" "${RED:-}" "$count" "${NC:-}" >&2
-            ((repos_with_issues++))
-            ((total_issues += count))
+            repos_with_issues=$((repos_with_issues + 1))
+            total_issues=$((total_issues + count))
 
             # Verbose: show issue details
             if [[ "${SYNC_VERBOSITY:-1}" -ge 2 ]]; then

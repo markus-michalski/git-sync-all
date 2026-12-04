@@ -115,6 +115,17 @@ die() {
     exit "${2:-1}"
 }
 
+# ── Interactive Input ────────────────────────────────────────────────────────
+# Prompts read from a real terminal in normal use. Setting GSA_PROMPT_INPUT to
+# a file both marks the run interactive and feeds the keystrokes, so the prompt
+# code can be exercised in tests without a controlling terminal. Most prompts
+# open the file anew, so they get one answer per run (quit or skip at the first
+# one); offer_cleanup_untracked puts the redirect on its loop over the repos and
+# reads one answer per repository from a single open. It is a test seam and not
+# a user setting.
+_gsa_prompt_input() { printf '%s' "${GSA_PROMPT_INPUT:-/dev/tty}"; }
+_gsa_interactive() { [[ -n "${GSA_PROMPT_INPUT:-}" || -t 0 ]]; }
+
 # ── Cleanup Trap ─────────────────────────────────────────────────────────────
 _gsa_cleanup() {
     # Remove lock file, only while it still names this process
@@ -132,7 +143,20 @@ _gsa_cleanup() {
         rm -rf "$file" 2>/dev/null || true
     done
 }
-trap _gsa_cleanup EXIT INT TERM
+
+# On INT/TERM: stop the run with the signal's conventional exit code
+# (128 + signal number). The EXIT trap below then runs _gsa_cleanup exactly
+# once. Without this, the EXIT-only handler cleaned up but execution resumed
+# after the signal, so the run continued and cleanup ran a second time.
+_gsa_on_signal() {
+    local signum="$1"
+    trap - INT TERM # no re-entry while we are already exiting
+    exit $((128 + signum))
+}
+
+trap _gsa_cleanup EXIT
+trap '_gsa_on_signal 2' INT
+trap '_gsa_on_signal 15' TERM
 
 # ── Dependency Check ─────────────────────────────────────────────────────────
 check_dependencies() {

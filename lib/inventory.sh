@@ -164,10 +164,10 @@ verify_inventory() {
     local repo
     for repo in "${_verify_repos[@]}"; do
         if [[ -n "${existing_repos[$repo]+x}" ]]; then
-            ((found++))
+            found=$((found + 1))
             log_ok "  $(_safe_text "$repo") → $(_safe_text "${existing_repos[$repo]}")"
         else
-            ((missing++))
+            missing=$((missing + 1))
             missing_repos+=("$repo")
             log_error "  $(_safe_text "$repo") → NOT FOUND"
         fi
@@ -289,7 +289,7 @@ offer_cleanup_untracked() {
     echo "" >&2
 
     # Non-interactive: just report, don't offer deletion
-    if [[ ! -t 0 ]]; then
+    if ! _gsa_interactive; then
         log_info "Non-interactive mode: skipping cleanup prompts"
         echo "${total}:0:${total}"
         return 0
@@ -301,31 +301,34 @@ offer_cleanup_untracked() {
 
         if [[ "${DRY_RUN:-false}" == "true" ]]; then
             log_dry "Would ask to remove: ${name} (${path})"
-            ((kept++))
+            kept=$((kept + 1))
             continue
         fi
 
         local response
         while true; do
             echo -e -n "${YELLOW}Remove ${BOLD}$(_safe_text "$name")${NC}${YELLOW} from disk? ($(_safe_text "$path")) [y/n/q]: ${NC}" >&2
-            read -r response </dev/tty
+            # End of input (Ctrl-D) counts as quit
+            if ! read -r response; then
+                response=q
+            fi
 
             case "${response,,}" in
                 y | yes)
                     rm -rf "$path"
                     log_ok "  Removed: $(_safe_text "$name")"
-                    ((removed++))
+                    removed=$((removed + 1))
                     break
                     ;;
                 n | no)
                     log_info "  Kept: $(_safe_text "$name")"
-                    ((kept++))
+                    kept=$((kept + 1))
                     break
                     ;;
                 q | quit)
                     echo "" >&2
                     log_warn "Cleanup aborted by user"
-                    ((kept += total - removed - kept))
+                    kept=$((kept + total - removed - kept))
                     echo "${total}:${removed}:${kept}"
                     return 0
                     ;;
@@ -334,7 +337,7 @@ offer_cleanup_untracked() {
                     ;;
             esac
         done
-    done
+    done <"$(_gsa_prompt_input)"
 
     echo "" >&2
     if [[ "$removed" -gt 0 ]]; then

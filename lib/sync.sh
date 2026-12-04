@@ -12,6 +12,8 @@
 _GSA_SYNC_LOADED=1
 
 # ── User Confirmation ────────────────────────────────────────────────────────
+# Return: 0 = yes, 1 = no/non-interactive, 2 = quit (abort the whole run).
+# End of input (Ctrl-D) counts as quit, so the prompt can never spin.
 ask_confirmation() {
     local prompt="$1"
 
@@ -21,7 +23,7 @@ ask_confirmation() {
     fi
 
     # Non-interactive (piped input)
-    if [[ ! -t 0 ]]; then
+    if ! _gsa_interactive; then
         log_warn "Non-interactive mode, skipping (use --yes to auto-confirm)"
         return 1
     fi
@@ -29,7 +31,11 @@ ask_confirmation() {
     local response
     while true; do
         echo -e -n "${YELLOW}${prompt} [y/n/q]: ${NC}" >&2
-        read -r response </dev/tty
+        if ! read -r response; then
+            echo "" >&2
+            log_warn "Aborted by user (end of input)"
+            return 2
+        fi
 
         case "${response,,}" in
             y | yes) return 0 ;;
@@ -37,13 +43,13 @@ ask_confirmation() {
             q | quit)
                 echo "" >&2
                 log_warn "Aborted by user"
-                exit 0
+                return 2
                 ;;
             *)
                 echo -e "${RED}Invalid input. Use 'y' (yes), 'n' (no) or 'q' (quit).${NC}" >&2
                 ;;
         esac
-    done
+    done <"$(_gsa_prompt_input)"
 }
 
 # ── Build Commit Message ─────────────────────────────────────────────────────
@@ -67,7 +73,7 @@ _ask_commit_msg() {
     default_msg="$(_build_commit_msg)"
 
     # Auto-confirm or non-interactive: use default
-    if [[ "${SYNC_AUTO_CONFIRM:-false}" == "true" ]] || [[ ! -t 0 ]]; then
+    if [[ "${SYNC_AUTO_CONFIRM:-false}" == "true" ]] || ! _gsa_interactive; then
         echo "$default_msg"
         return 0
     fi
@@ -75,7 +81,7 @@ _ask_commit_msg() {
     echo -e "  ${BLUE}Default message:${NC} ${default_msg}" >&2
     echo -e -n "  ${YELLOW}Commit message (Enter = default): ${NC}" >&2
     local user_msg
-    read -r user_msg </dev/tty
+    read -r user_msg <"$(_gsa_prompt_input)"
 
     if [[ -z "$user_msg" ]]; then
         echo "$default_msg"
@@ -119,7 +125,7 @@ _ask_conflict_action() {
     fi
 
     # Non-interactive
-    if [[ ! -t 0 ]]; then
+    if ! _gsa_interactive; then
         log_warn "  Non-interactive mode, skipping"
         echo "skip"
         return 0
@@ -138,7 +144,12 @@ _ask_conflict_action() {
     local response
     while true; do
         echo -e -n "  ${YELLOW}Action [c/s/k/q]: ${NC}" >&2
-        read -r response </dev/tty
+        if ! read -r response; then
+            # End of input (Ctrl-D) counts as quit
+            echo "" >&2
+            echo "quit"
+            return 0
+        fi
         case "${response,,}" in
             c)
                 echo "commit"
@@ -158,7 +169,7 @@ _ask_conflict_action() {
                 ;;
             *) echo -e "  ${RED}Invalid. Use c, s, k, or q.${NC}" >&2 ;;
         esac
-    done
+    done <"$(_gsa_prompt_input)"
 }
 
 # ── Helper: Commit changes with message prompt ──────────────────────────────
@@ -358,9 +369,10 @@ sync_repository() {
                     return 0
                     ;;
                 quit)
+                    log_warn "  Aborted by user"
+                    echo "quit"
                     echo "" >&2
-                    log_warn "Aborted by user"
-                    exit 0
+                    return 0
                     ;;
             esac
 
@@ -370,7 +382,13 @@ sync_repository() {
             show_changed_files "$repo_path" 5
 
             echo "" >&2
-            if ! ask_confirmation "  Commit and push changes?"; then
+            local confirm_rc=0
+            ask_confirmation "  Commit and push changes?" || confirm_rc=$?
+            if [[ "$confirm_rc" -eq 2 ]]; then
+                echo "quit"
+                echo "" >&2
+                return 0
+            elif [[ "$confirm_rc" -ne 0 ]]; then
                 log_warn "  Skipped"
                 echo "skipped"
                 echo "" >&2
@@ -453,23 +471,32 @@ sync_repository() {
 sync_all() {
     local -n _repos=$1
     local total=0 clean=0 synced=0 skipped=0 failed=0
+    local aborted=false
+    local repo_path
 
     for repo_path in "${_repos[@]}"; do
-        ((total++))
-
         local result
         result=$(sync_repository "$repo_path") || true
 
         case "$result" in
-            clean) ((clean++)) ;;
-            synced) ((synced++)) ;;
-            skipped) ((skipped++)) ;;
-            failed) ((failed++)) ;;
-            *) ((failed++)) ;; # unexpected result
+            clean) clean=$((clean + 1)) ;;
+            synced) synced=$((synced + 1)) ;;
+            skipped) skipped=$((skipped + 1)) ;;
+            quit)
+                # User aborted at this repo: stop, do not count it, and do not
+                # touch any later repo.
+                aborted=true
+                break
+                ;;
+            failed) failed=$((failed + 1)) ;;
+            *) failed=$((failed + 1)) ;; # unexpected result
         esac
+        total=$((total + 1))
     done
 
     echo "${total}:${clean}:${synced}:${skipped}:${failed}"
+    [[ "$aborted" == "true" ]] && return 10
+    return 0
 }
 
 # ── Status-Only Mode ─────────────────────────────────────────────────────────
@@ -484,7 +511,7 @@ show_status() {
     local total=0 dirty_count=0
 
     for repo_path in "${_repos[@]}"; do
-        ((total++))
+        total=$((total + 1))
         local name branch dirty unpushed unpulled
         name="$(basename "$repo_path")"
         branch="$(get_current_branch "$repo_path")"
@@ -494,7 +521,7 @@ show_status() {
 
         if has_uncommitted_changes "$repo_path"; then
             dirty=$(count_dirty_files "$repo_path")
-            ((dirty_count++))
+            dirty_count=$((dirty_count + 1))
         fi
 
         if has_unpushed_commits "$repo_path"; then

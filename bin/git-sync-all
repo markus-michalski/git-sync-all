@@ -187,19 +187,27 @@ main() {
 
     # 8. Run sync or status-only
     local stats
+    local sync_rc=0
     if [[ "${STATUS_ONLY:-false}" == "true" ]]; then
         stats=$(show_status repos)
     else
-        stats=$(sync_all repos)
+        # sync_all returns 10 when the user quit mid-run; the `|| sync_rc=$?`
+        # both captures that and keeps errexit from aborting here.
+        stats=$(sync_all repos) || sync_rc=$?
     fi
 
     # 9. Print summary
     print_summary "$stats"
+    if [[ "$sync_rc" -eq 10 ]]; then
+        log_warn "Run aborted by user; remaining repositories were not processed"
+    fi
 
-    # 10. Exit code based on failures
+    # 10. Exit code: failures first, then a user abort (130, as after Ctrl-C),
+    # so a wrapper can tell an incomplete run from a complete one
     local failed
     failed=$(echo "$stats" | cut -d: -f5)
     [[ "$failed" -gt 0 ]] && exit 1
+    [[ "$sync_rc" -eq 10 ]] && exit 130
     exit 0
 }
 
