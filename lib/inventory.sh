@@ -118,9 +118,9 @@ _get_github_username() {
         return 0
     fi
 
-    if command -v gh &>/dev/null && gh auth status &>/dev/null 2>&1; then
+    if command -v gh &>/dev/null && _gsa_net gh auth status &>/dev/null 2>&1; then
         local user
-        user=$(gh api user -q .login 2>/dev/null) || true
+        user=$(_gsa_net gh api user -q .login 2>/dev/null) || true
         if [[ -n "$user" ]]; then
             echo "$user"
             return 0
@@ -261,6 +261,71 @@ find_untracked_repos() {
     log_debug "Found ${#_untracked_result[@]} untracked repos"
 }
 
+# ── Describe Unsaved Work in a Repo ────────────────────────────────────────
+# Echoes a human-readable summary of unsaved work for a path, or an empty string
+# if there is none. A non-empty result means "deleting this would destroy work".
+# Counted: uncommitted files, commits that exist on no remote (on any local
+# branch, with or without an upstream, also in a repo without a remote), stashes,
+# and ignored files that look like credentials (a git-ignored .env is not stored
+# anywhere else either; other ignored files are regenerable and not counted).
+#
+# A plain directory without .git has no git work and is treated as safe (empty
+# result). A directory with .git that git cannot inspect (unsafe ownership, a
+# damaged repository) is reported as such, so it never counts as safe.
+#
+# Args:
+#   $1 - repo path
+_cleanup_unsaved_summary() {
+    local path="$1"
+
+    if ! git -C "$path" rev-parse --git-dir >/dev/null 2>&1; then
+        if [[ -e "$path/.git" ]]; then
+            echo "could not inspect the repository"
+        fi
+        return 0
+    fi
+
+    local -a parts=()
+
+    if has_uncommitted_changes "$path"; then
+        parts+=("$(count_dirty_files "$path" | tr -d ' ') uncommitted file(s)")
+    fi
+
+    local local_only
+    local_only=$(git -C "$path" rev-list --count HEAD --branches --not --remotes 2>/dev/null) || local_only=0
+    if [[ "${local_only:-0}" -gt 0 ]]; then
+        parts+=("${local_only} commit(s) on no remote")
+    fi
+
+    local stash_count
+    stash_count=$(git -C "$path" stash list 2>/dev/null | wc -l | tr -d ' ')
+    if [[ "$stash_count" -gt 0 ]]; then
+        parts+=("${stash_count} stash(es)")
+    fi
+
+    # Ignored files are mostly regenerable (node_modules, vendor, build output).
+    # Only those that look like credentials count: a git-ignored .env or key is
+    # stored nowhere else. Ignored files are listed one by one, because status
+    # shows a fully ignored directory (certs/) as a single entry.
+    local ignored_secrets=0 entry
+    while IFS= read -r -d '' entry; do
+        if _is_protected_file "$entry"; then
+            ignored_secrets=$((ignored_secrets + 1))
+        fi
+    done < <(git -C "$path" ls-files -z --others --ignored --exclude-standard 2>/dev/null)
+    if [[ "$ignored_secrets" -gt 0 ]]; then
+        parts+=("${ignored_secrets} ignored credential file(s)")
+    fi
+
+    local part summary=""
+    if [[ ${#parts[@]} -gt 0 ]]; then
+        for part in "${parts[@]}"; do
+            summary="${summary:+${summary}, }${part}"
+        done
+    fi
+    echo "$summary"
+}
+
 # ── Offer Cleanup of Untracked Repos ──────────────────────────────────────
 # Lists untracked repos and asks user whether to remove each one.
 # Always requires explicit confirmation per repo (--yes is ignored for safety).
@@ -305,6 +370,13 @@ offer_cleanup_untracked() {
             continue
         fi
 
+        # Detect unsaved work so a mistaken 'y' cannot silently destroy it.
+        local unsaved
+        unsaved="$(_cleanup_unsaved_summary "$path")"
+        if [[ -n "$unsaved" ]]; then
+            log_warn "  $(_safe_text "$name") has UNSAVED WORK: $(_safe_text "$unsaved")"
+        fi
+
         local response
         while true; do
             echo -e -n "${YELLOW}Remove ${BOLD}$(_safe_text "$name")${NC}${YELLOW} from disk? ($(_safe_text "$path")) [y/n/q]: ${NC}" >&2
@@ -315,6 +387,20 @@ offer_cleanup_untracked() {
 
             case "${response,,}" in
                 y | yes)
+                    # Repos with unsaved work need a second, explicit,
+                    # default-No confirmation — the work may exist nowhere else.
+                    if [[ -n "$unsaved" ]]; then
+                        echo -e -n "${RED}${BOLD}$(_safe_text "$name")${NC}${RED} has unsaved work ($(_safe_text "$unsaved")) that exists nowhere else. Delete anyway? [y/N]: ${NC}" >&2
+                        local confirm
+                        if ! read -r confirm; then
+                            confirm=n
+                        fi
+                        if [[ "${confirm,,}" != "y" && "${confirm,,}" != "yes" ]]; then
+                            log_info "  Kept (unsaved work): $(_safe_text "$name")"
+                            kept=$((kept + 1))
+                            break
+                        fi
+                    fi
                     rm -rf "$path"
                     log_ok "  Removed: $(_safe_text "$name")"
                     removed=$((removed + 1))

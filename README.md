@@ -257,6 +257,7 @@ All machines stay in sync.
 
 - **Bash** 4.0+
 - **Git** 2.17+ (for `--prune-tags` support)
+- Optional: coreutils **`timeout`** (macOS: `brew install coreutils`), needed for `SYNC_NET_TIMEOUT`
 - On Windows: **Git for Windows**, which provides both
 
 ## Development

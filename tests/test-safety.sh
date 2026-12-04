@@ -608,12 +608,19 @@ else
     echo "  SKIP cleanup prompt needs script(1) and a POSIX system"
 fi
 
-gh() { return 0; }
+# gh is an executable stub on PATH: remote calls run through `timeout`, which
+# cannot start a shell function and would reach the real gh and the network.
+_gh_stub_dir="$(mktemp -d)"
+_TEST_DIRS+=("$_gh_stub_dir")
+printf '#!/usr/bin/env bash\nexit 0\n' >"$_gh_stub_dir/gh"
+chmod +x "$_gh_stub_dir/gh"
+_PATH_BEFORE_GH_STUB="$PATH"
+PATH="$_gh_stub_dir:$PATH"
 issue_repos=("$odd_name")
 issues_out=$(show_issues issue_repos 2>&1) || true
 assert_contains "$issues_out" "odd?[31mname" "issues table shows the name with control characters replaced" || true
 assert_eq "no" "$(_has_esc "$issues_out")" "issues table contains no escape characters" || true
-unset -f gh
+PATH="$_PATH_BEFORE_GH_STUB"
 
 # ── Protected file patterns ──────────────────────────────────────────────────
 echo ""

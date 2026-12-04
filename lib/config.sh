@@ -22,6 +22,7 @@ _set_defaults() {
     SYNC_PULL_STRATEGY="${SYNC_PULL_STRATEGY:-rebase}"
     SYNC_TAGS="${SYNC_TAGS:-true}"
     SYNC_REMOTE="${SYNC_REMOTE:-origin}"
+    SYNC_NET_TIMEOUT="${SYNC_NET_TIMEOUT:-60}"
     SYNC_COLOR="${SYNC_COLOR:-auto}"
     SYNC_VERBOSITY="${SYNC_VERBOSITY:-1}"
     SYNC_CONFLICT_STRATEGY="${SYNC_CONFLICT_STRATEGY:-skip}"
@@ -153,6 +154,11 @@ validate_config() {
         *) die "Config error: SYNC_PULL_STRATEGY must be 'rebase' or 'merge' (got: $SYNC_PULL_STRATEGY)" ;;
     esac
 
+    # Validate network timeout
+    if [[ ! "${SYNC_NET_TIMEOUT:-60}" =~ ^[0-9]{1,5}$ ]] || [[ "$((10#${SYNC_NET_TIMEOUT:-60}))" -gt 86400 ]]; then
+        die "Config error: SYNC_NET_TIMEOUT must be a number of seconds from 0 (no limit) to 86400 (got: $SYNC_NET_TIMEOUT)"
+    fi
+
     # Validate verbosity
     if [[ ! "$SYNC_VERBOSITY" =~ ^[012]$ ]]; then
         die "Config error: SYNC_VERBOSITY must be 0, 1, or 2 (got: $SYNC_VERBOSITY)"
@@ -174,6 +180,10 @@ validate_config() {
         true | false) ;;
         *) die "Config error: SYNC_PROTECT_SECRETS must be 'true' or 'false' (got: $SYNC_PROTECT_SECRETS)" ;;
     esac
+
+    # Probe the timeout command once, here in the main shell, so the remote calls
+    # (which mostly run in subshells) do not probe again.
+    _gsa_timeout_resolve
 
     log_debug "Config validated"
 }
@@ -234,6 +244,10 @@ SYNC_TAGS=true
 
 # Remote name
 SYNC_REMOTE="origin"
+
+# Seconds to wait for a remote call (fetch, pull, push, gh) before the repo
+# counts as failed. 0 = no limit, at most 86400
+SYNC_NET_TIMEOUT=60
 
 # Color output: auto, true, false
 SYNC_COLOR="auto"

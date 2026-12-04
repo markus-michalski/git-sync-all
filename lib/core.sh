@@ -126,6 +126,126 @@ die() {
 _gsa_prompt_input() { printf '%s' "${GSA_PROMPT_INPUT:-/dev/tty}"; }
 _gsa_interactive() { [[ -n "${GSA_PROMPT_INPUT:-}" || -t 0 ]]; }
 
+# ── Network Calls ────────────────────────────────────────────────────────────
+# Runs a command that talks to a remote (git fetch/pull/push, gh) with a time
+# limit, and without credential prompts when nobody can answer them.
+#   - SYNC_NET_TIMEOUT seconds (default 60, 0 = no limit). A timed-out call
+#     exits 124 and says so on stderr, so callers can show the reason.
+#   - Without a terminal: GIT_TERMINAL_PROMPT=0 and ssh BatchMode, so a missing
+#     credential fails at once instead of waiting for input.
+#   - With a terminal the command stays in the foreground process group
+#     (`--foreground`), so passphrase and password prompts can still be answered
+#     and Ctrl-C reaches it. In that mode only the command itself is signalled,
+#     not its children, so a `-k` follow-up kills a command that ignores TERM.
+#   - The ssh command is extended with BatchMode, never replaced: an exported
+#     GIT_SSH_COMMAND, otherwise the repository's core.sshCommand. It is left
+#     alone when GIT_SSH is set or the command is not OpenSSH (plink and the like
+#     do not know -o).
+# Without a working `timeout` (stock macOS) the call runs unbounded; `gtimeout`
+# from coreutils is used when present.
+
+# Finds a coreutils-style timeout command once and remembers what it supports in
+# _GSA_TIMEOUT_BIN (empty = none), _GSA_TIMEOUT_FG (--foreground) and
+# _GSA_TIMEOUT_K (-k). The probe rejects look-alikes such as the Windows
+# timeout.exe (a pause command) and BusyBox builds without the options.
+# validate_config resolves it in the main shell; a call from a subshell resolves
+# again for itself, so unset the variables to force a new probe.
+_gsa_timeout_resolve() {
+    [[ -n "${_GSA_TIMEOUT_BIN+x}" ]] && return 0
+    _GSA_TIMEOUT_BIN="" _GSA_TIMEOUT_FG=false _GSA_TIMEOUT_K=false
+    local candidate
+    for candidate in timeout gtimeout; do
+        if command -v "$candidate" &>/dev/null && "$candidate" 1 true &>/dev/null; then
+            _GSA_TIMEOUT_BIN="$candidate"
+            "$candidate" --foreground 1 true &>/dev/null && _GSA_TIMEOUT_FG=true
+            "$candidate" -k 1 1 true &>/dev/null && _GSA_TIMEOUT_K=true
+            return 0
+        fi
+    done
+    log_debug "No timeout command found: remote calls run without a time limit"
+}
+
+# Prints the name of the timeout command, or fails when there is none.
+_gsa_timeout_bin() {
+    _gsa_timeout_resolve
+    [[ -n "$_GSA_TIMEOUT_BIN" ]] || return 1
+    echo "$_GSA_TIMEOUT_BIN"
+}
+
+# Prints "<ssh command> -o BatchMode=yes" for an OpenSSH client, nothing for
+# anything else (plink and the like do not know -o).
+_gsa_ssh_batch() {
+    local cmd="$1" first
+    # First word of the command; a quoted path may contain spaces
+    case "$cmd" in
+        \"*)
+            first="${cmd#\"}"
+            first="${first%%\"*}"
+            ;;
+        \'*)
+            first="${cmd#\'}"
+            first="${first%%\'*}"
+            ;;
+        *) first="${cmd%% *}" ;;
+    esac
+    first="${first##*/}"
+    first="${first##*\\}"
+    # Wrappers (env VAR=x ssh) and other clients deliberately get no BatchMode.
+    case "${first,,}" in
+        ssh | ssh.exe) echo "$cmd -o BatchMode=yes" ;;
+    esac
+}
+
+_gsa_net() {
+    local limit="${SYNC_NET_TIMEOUT:-60}"
+    local -a bound=()
+    local interactive=false
+    _gsa_interactive && interactive=true
+
+    if [[ "$limit" != "0" ]]; then
+        _gsa_timeout_resolve
+        if [[ -z "$_GSA_TIMEOUT_BIN" ]]; then
+            :
+        elif [[ "$interactive" == "true" && "$_GSA_TIMEOUT_FG" != "true" ]]; then
+            # Without --foreground a prompt on the terminal would be stopped, so
+            # a limit is not worth it here.
+            log_debug "timeout has no --foreground: running without a time limit"
+        else
+            bound=("$_GSA_TIMEOUT_BIN")
+            [[ "$_GSA_TIMEOUT_K" == "true" ]] && bound+=(-k 10)
+            [[ "$interactive" == "true" ]] && bound+=(--foreground)
+            bound+=("$limit")
+        fi
+    fi
+
+    local rc=0
+    if [[ "$interactive" == "true" ]]; then
+        ${bound[@]+"${bound[@]}"} "$@" || rc=$?
+    else
+        local ssh_cmd=""
+        if [[ -n "${GIT_SSH_COMMAND:-}" ]]; then
+            ssh_cmd=$(_gsa_ssh_batch "$GIT_SSH_COMMAND")
+        elif [[ -z "${GIT_SSH:-}" ]]; then
+            local ssh_base
+            ssh_base=$(git config --get core.sshCommand 2>/dev/null) || ssh_base=""
+            ssh_cmd=$(_gsa_ssh_batch "${ssh_base:-ssh}")
+        fi
+
+        if [[ -n "$ssh_cmd" ]]; then
+            GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="$ssh_cmd" \
+                ${bound[@]+"${bound[@]}"} "$@" || rc=$?
+        else
+            GIT_TERMINAL_PROMPT=0 \
+                ${bound[@]+"${bound[@]}"} "$@" || rc=$?
+        fi
+    fi
+
+    if [[ "$rc" -eq 124 && ${#bound[@]} -gt 0 ]]; then
+        echo "Timed out after ${limit}s: $1 ${2:-}" >&2
+    fi
+    return "$rc"
+}
+
 # ── Cleanup Trap ─────────────────────────────────────────────────────────────
 _gsa_cleanup() {
     # Remove lock file, only while it still names this process

@@ -3,9 +3,8 @@
 ################################################################################
 # Tests: GitHub issues check (issue #15 - close the lib/issues.sh gap)
 #
-# lib/issues.sh had no tests. `gh` is mocked with a shell function (which
-# `command -v gh` and the calls both resolve before any real binary), so the
-# counting, skip and stats logic can be checked offline.
+# lib/issues.sh had no tests. `gh` is mocked with a script placed first on PATH,
+# so the counting, skip and stats logic can be checked offline.
 ################################################################################
 
 set -euo pipefail
@@ -31,26 +30,32 @@ _mk_repo_with_remote() {
 }
 
 # gh mock: auth always ok; `issue list` returns two issues only for a repo
-# whose name ends in has-issues, nothing otherwise.
-gh() {
-    local sub="${1:-} ${2:-}"
-    case "$sub" in
-        "auth status") return 0 ;;
-        "issue list")
-            local a prev="" repo=""
-            for a in "$@"; do
-                [[ "$prev" == "--repo" ]] && repo="$a"
-                prev="$a"
-            done
-            case "$repo" in
-                */has-issues) printf '101\tFirst bug\n102\tSecond bug\n' ;;
-                *) : ;;
-            esac
-            return 0
-            ;;
-        *) return 0 ;;
-    esac
-}
+# whose name ends in has-issues, nothing otherwise. It is an executable on PATH
+# because remote calls run through `timeout`, which cannot start a function.
+_gh_mock_dir="$(mktemp -d)"
+_TEST_DIRS+=("$_gh_mock_dir")
+cat >"$_gh_mock_dir/gh" <<'EOF'
+#!/usr/bin/env bash
+sub="${1:-} ${2:-}"
+case "$sub" in
+    "auth status") exit 0 ;;
+    "issue list")
+        prev="" repo=""
+        for a in "$@"; do
+            [[ "$prev" == "--repo" ]] && repo="$a"
+            prev="$a"
+        done
+        case "$repo" in
+            */has-issues) printf '101\tFirst bug\n102\tSecond bug\n' ;;
+            *) : ;;
+        esac
+        exit 0
+        ;;
+    *) exit 0 ;;
+esac
+EOF
+chmod +x "$_gh_mock_dir/gh"
+PATH="$_gh_mock_dir:$PATH"
 
 echo "=== GitHub Issues Tests (#15) ==="
 

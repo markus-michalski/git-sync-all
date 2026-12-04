@@ -20,6 +20,16 @@ git_cmd() {
     git "$@"
 }
 
+# Like git_cmd, for commands that talk to the remote: time-limited and without
+# credential prompts when unattended (see _gsa_net).
+git_net_cmd() {
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        log_dry "git $*"
+        return 0
+    fi
+    _gsa_net git "$@"
+}
+
 # ── Read-Only Operations (always execute, even in dry-run) ───────────────────
 
 get_current_branch() {
@@ -92,25 +102,6 @@ count_unpushed() {
             return
         }
         git log "${upstream}..HEAD" --oneline 2>/dev/null | wc -l
-    )
-}
-
-has_unpulled_commits() {
-    local repo_path="$1"
-    (
-        cd "$repo_path" || return 1
-        local branch upstream
-        branch=$(git rev-parse --abbrev-ref HEAD)
-        # shellcheck disable=SC1083
-        upstream=$(git rev-parse --abbrev-ref --symbolic-full-name @{u} 2>/dev/null) || return 1
-        [[ -z "$upstream" ]] && return 1
-
-        # Fetch to get latest remote state
-        git fetch "${SYNC_REMOTE:-origin}" "$branch" --quiet 2>/dev/null
-
-        local count
-        count=$(git log "HEAD..${upstream}" --oneline 2>/dev/null | wc -l)
-        [[ "$count" -gt 0 ]]
     )
 }
 
@@ -204,6 +195,23 @@ commit_changes() {
     )
 }
 
+# Branch name to use on the remote for pull and push. A branch whose upstream is
+# on the sync remote is synced with that upstream branch, even when the local
+# name differs (local "main" tracking origin/master). Otherwise the local name.
+# Run inside the repository.
+_gsa_remote_branch() {
+    local branch="$1"
+    local remote="${SYNC_REMOTE:-origin}"
+    local up_remote up_ref
+    up_remote=$(git config --get "branch.${branch}.remote" 2>/dev/null) || up_remote=""
+    up_ref=$(git config --get "branch.${branch}.merge" 2>/dev/null) || up_ref=""
+    if [[ "$up_remote" == "$remote" && "$up_ref" == refs/heads/* ]]; then
+        echo "${up_ref#refs/heads/}"
+    else
+        echo "$branch"
+    fi
+}
+
 pull_changes() {
     local repo_path="$1"
     local strategy="${SYNC_PULL_STRATEGY:-rebase}"
@@ -211,15 +219,16 @@ pull_changes() {
 
     (
         cd "$repo_path" || return 1
-        local branch
+        local branch remote_branch
         branch=$(git rev-parse --abbrev-ref HEAD)
+        remote_branch=$(_gsa_remote_branch "$branch")
 
         case "$strategy" in
             rebase)
-                git_cmd pull --rebase "$remote" "$branch"
+                git_net_cmd pull --rebase "$remote" "$remote_branch"
                 ;;
             merge)
-                git_cmd pull "$remote" "$branch"
+                git_net_cmd pull "$remote" "$remote_branch"
                 ;;
             *)
                 log_error "Unknown pull strategy: $strategy"
@@ -235,9 +244,10 @@ push_commits() {
 
     (
         cd "$repo_path" || return 1
-        local branch
+        local branch remote_branch
         branch=$(git rev-parse --abbrev-ref HEAD)
-        git_cmd push "$remote" "$branch"
+        remote_branch=$(_gsa_remote_branch "$branch")
+        git_net_cmd push "$remote" "HEAD:refs/heads/${remote_branch}"
     )
 }
 
@@ -247,7 +257,8 @@ sync_tags() {
 
     (
         cd "$repo_path" || return 1
-        git_cmd fetch --tags --prune-tags "$remote" 2>/dev/null
+        # stderr is left to propagate so the caller can surface the reason.
+        git_net_cmd fetch --tags --prune-tags "$remote"
     )
 }
 
@@ -259,13 +270,27 @@ fetch_remote() {
 
     (
         cd "$repo_path" || return 1
-        local branch
+        local branch up_remote up_ref
         branch=$(git rev-parse --abbrev-ref HEAD)
-        git fetch "$remote" "$branch" --quiet 2>/dev/null
+        # Fetch what the branch's upstream really names. A branch without an
+        # upstream (never pushed, detached HEAD, empty repo) has nothing to compare
+        # against, so there is nothing to fetch and that is not a failure. An
+        # upstream on another remote than SYNC_REMOTE is left alone as well: pull
+        # and push work against SYNC_REMOTE, so fetching elsewhere would only make
+        # the comparison disagree with them.
+        up_remote=$(git config --get "branch.${branch}.remote" 2>/dev/null) || up_remote=""
+        up_ref=$(git config --get "branch.${branch}.merge" 2>/dev/null) || up_ref=""
+        if [[ -z "$up_ref" || "$up_remote" != "$remote" ]]; then
+            return 0
+        fi
+        # Raw git (not git_cmd): a fetch only updates remote-tracking refs, so it
+        # runs even in dry-run to assess state. stderr is left to propagate so the
+        # caller can surface the reason when it fails.
+        _gsa_net git fetch "$remote" "$up_ref" --quiet
     )
 }
 
-# Like has_unpulled_commits but without fetching (assumes fetch already done)
+# Checks for unpulled commits without fetching (assumes fetch already done)
 has_unpulled_commits_local() {
     local repo_path="$1"
     (
