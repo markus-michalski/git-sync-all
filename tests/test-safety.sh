@@ -148,6 +148,22 @@ else
     echo "  SKIP symbolic links not available"
 fi
 
+# TEMP-DIAG: is mkdir exclusive on this machine?
+if [[ -n "${CI:-}" ]]; then
+    race_dir=$(mktemp -d)
+    multi=0
+    for r in $(seq 1 300); do
+        for i in 1 2 3 4 5 6 7 8; do
+            (mkdir "$race_dir/d$r" 2>/dev/null && : >"$race_dir/d$r.win.$i") &
+        done
+        wait
+        n=$(find "$race_dir" -maxdepth 1 -name "d$r.win.*" | wc -l)
+        [[ "$n" -gt 1 ]] && multi=$((multi + 1))
+    done
+    echo "  MKDIR-RACE: rounds with more than one winner: $multi / 300 ($(uname -r), fs: $(stat -f -c %T "$race_dir"))"
+    rm -rf "$race_dir"
+fi
+
 # ── Lock file: parallel start ────────────────────────────────────────────────
 echo ""
 echo "-- lock file: parallel start --"
