@@ -27,11 +27,87 @@ _set_defaults() {
     SYNC_CONFLICT_STRATEGY="${SYNC_CONFLICT_STRATEGY:-skip}"
     SYNC_INVENTORY_FILE="${SYNC_INVENTORY_FILE:-}"
     SYNC_VERIFY_GROUP="${SYNC_VERIFY_GROUP:-all}"
+    SYNC_PROTECT_SECRETS="${SYNC_PROTECT_SECRETS:-true}"
+    SYNC_PROTECT_PATTERNS="${SYNC_PROTECT_PATTERNS:-}"
 }
 
 # ── Config File Resolution ───────────────────────────────────────────────────
 _resolve_config_path() {
     echo "${XDG_CONFIG_HOME:-$HOME/.config}/git-sync-all/config.conf"
+}
+
+# ── Config File Check ────────────────────────────────────────────────────────
+# The config file is shell code that gets sourced, so only files you control
+# are loaded: owned by you (or root), not writable by everyone, and not in a
+# directory everyone may write to. Group-writable files are accepted except on
+# macOS, where all users share one group.
+# Skipped on Windows (Git Bash), where POSIX permissions carry no meaning.
+_check_config_file_safe() {
+    local file="$1"
+
+    case "${OSTYPE:-}" in
+        msys* | cygwin* | win32*) return 0 ;;
+    esac
+
+    local mode owner
+    mode=$(stat -L -c '%a' "$file" 2>/dev/null || stat -L -f '%Lp' "$file" 2>/dev/null) \
+        || die "Config error: Cannot check permissions of $file. Refusing to load it."
+    owner=$(stat -L -c '%u' "$file" 2>/dev/null || stat -L -f '%u' "$file" 2>/dev/null) \
+        || die "Config error: Cannot check owner of $file. Refusing to load it."
+
+    if [[ "$owner" != "$(id -u)" && "$owner" != "0" ]]; then
+        die "Config error: $file is owned by another user (uid $owner). Refusing to load it."
+    fi
+
+    if ((8#$mode & 8#002)); then
+        die "Config error: $file is writable by others (mode $mode). Fix with: chmod o-w \"$file\""
+    fi
+
+    case "${OSTYPE:-}" in
+        darwin*)
+            if ((8#$mode & 8#020)); then
+                die "Config error: $file is group-writable (mode $mode). Fix with: chmod g-w \"$file\""
+            fi
+            ;;
+    esac
+
+    # The directory of the file as given, and of every link on the way to the
+    # real file when the path is a symbolic link
+    local target="$file" link hops=0
+    _check_config_dir_safe "$(dirname "$target")" "$file"
+    while [[ -L "$target" && "$hops" -lt 20 ]]; do
+        link="$(readlink "$target")"
+        if [[ "$link" == /* ]]; then
+            target="$link"
+        else
+            target="$(dirname "$target")/$link"
+        fi
+        _check_config_dir_safe "$(dirname "$target")" "$file"
+        hops=$((hops + 1))
+    done
+}
+
+# A directory that others can write to (without sticky bit) lets them replace
+# the config file; on macOS a group-writable directory does too.
+_check_config_dir_safe() {
+    local dir="$1" file="$2" dir_mode
+
+    # BSD stat: %Mp%Lp includes the sticky bit, %Lp alone does not
+    dir_mode=$(stat -L -c '%a' "$dir" 2>/dev/null || stat -L -f '%Mp%Lp' "$dir" 2>/dev/null) \
+        || die "Config error: Cannot check permissions of directory $dir. Refusing to load $file."
+
+    if (((8#$dir_mode & 8#1002) == 8#002)); then
+        die "Config error: directory $dir is writable by others (mode $dir_mode). Fix with: chmod o-w \"$dir\""
+    fi
+
+    case "${OSTYPE:-}" in
+        darwin*)
+            # Sticky directories (like /tmp) keep group members from replacing files
+            if (((8#$dir_mode & 8#1020) == 8#020)); then
+                die "Config error: directory $dir is group-writable (mode $dir_mode). Fix with: chmod g-w \"$dir\""
+            fi
+            ;;
+    esac
 }
 
 # ── Load Config ──────────────────────────────────────────────────────────────
@@ -48,6 +124,7 @@ load_config() {
 
     # Source config if it exists (overrides defaults)
     if [[ -f "$config_file" ]]; then
+        _check_config_file_safe "$config_file"
         # shellcheck source=/dev/null
         source "$config_file"
         log_debug "Loaded config from $config_file"
@@ -90,6 +167,12 @@ validate_config() {
     case "${SYNC_CONFLICT_STRATEGY:-skip}" in
         skip | stash | commit) ;;
         *) die "Config error: SYNC_CONFLICT_STRATEGY must be 'skip', 'stash', or 'commit' (got: $SYNC_CONFLICT_STRATEGY)" ;;
+    esac
+
+    # Validate secret protection switch
+    case "${SYNC_PROTECT_SECRETS:-true}" in
+        true | false) ;;
+        *) die "Config error: SYNC_PROTECT_SECRETS must be 'true' or 'false' (got: $SYNC_PROTECT_SECRETS)" ;;
     esac
 
     log_debug "Config validated"

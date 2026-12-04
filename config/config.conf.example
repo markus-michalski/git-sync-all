@@ -56,6 +56,20 @@ SYNC_REMOTE="origin"
 # commit: Commit anyway, user resolves conflicts manually
 SYNC_CONFLICT_STRATEGY="skip"
 
+# ── Protected Files ──────────────────────────────────────────────────────────
+
+# New files that look like credentials are not committed automatically
+# (.env, *.pem, *.key, *.p12, *.pfx, *.kdbx, .netrc, .pgpass, id_rsa, id_ed25519,
+# credentials.json; *.example/*.sample/*.dist/*.template are fine).
+# Files that are already tracked are not affected.
+# Set to false to commit everything.
+# SYNC_PROTECT_SECRETS=true
+
+# Additional file name patterns to keep out of automatic commits (colon-separated globs).
+# Patterns match the file name only (not the directory), ignoring letter case.
+# Example: "*.dump:*.sqlite"
+# SYNC_PROTECT_PATTERNS=""
+
 # ── Inventory ────────────────────────────────────────────────────────────────
 
 # Path to repository inventory file (repos.yml)

@@ -31,13 +31,13 @@ discover_repos() {
 
             # Apply include/exclude filters
             if _should_skip_repo "$repo_name"; then
-                log_debug "Skipping filtered repo: $repo_name"
+                log_debug "Skipping filtered repo: $(_safe_text "$repo_name")"
                 continue
             fi
 
             # Check remote exists
             if ! _has_remote "$repo_dir"; then
-                log_debug "Skipping repo without remote: $repo_name"
+                log_debug "Skipping repo without remote: $(_safe_text "$repo_name")"
                 continue
             fi
 

@@ -167,9 +167,17 @@ _do_commit() {
     local commit_msg
     commit_msg="$(_ask_commit_msg)"
 
+    local head_before head_after
+    head_before=$(git -C "$repo_path" rev-parse -q --verify HEAD 2>/dev/null || true)
+
     log_info "  Committing changes..."
     if commit_changes "$repo_path" "$commit_msg" "${SYNC_COMMIT_BODY:-}" >/dev/null; then
-        log_ok "  Changes committed"
+        head_after=$(git -C "$repo_path" rev-parse -q --verify HEAD 2>/dev/null || true)
+        if [[ "${DRY_RUN:-false}" != "true" && "$head_before" == "$head_after" ]]; then
+            log_warn "  No commit created"
+        else
+            log_ok "  Changes committed"
+        fi
         return 0
     else
         log_error "  Commit failed"
@@ -233,14 +241,14 @@ _handle_pull_failure() {
         if abort_rebase "$repo_path" >/dev/null 2>/dev/null; then
             log_ok "  Rebase aborted, repo restored"
         else
-            log_error "  Failed to abort rebase! Run: cd $repo_path && git rebase --abort"
+            log_error "  Failed to abort rebase! Run: cd $(_safe_text "$repo_path") && git rebase --abort"
         fi
     elif is_merge_in_progress "$repo_path"; then
         log_warn "  Aborting merge to restore clean state..."
         if abort_merge "$repo_path" >/dev/null 2>/dev/null; then
             log_ok "  Merge aborted, repo restored"
         else
-            log_error "  Failed to abort merge! Run: cd $repo_path && git merge --abort"
+            log_error "  Failed to abort merge! Run: cd $(_safe_text "$repo_path") && git merge --abort"
         fi
     fi
 }
@@ -254,7 +262,7 @@ sync_repository() {
     local branch
     branch="$(get_current_branch "$repo_path")"
 
-    log_info "${BOLD}${repo_name}${NC} (${branch})"
+    log_info "${BOLD}$(_safe_text "$repo_name")${NC} ($(_safe_text "$branch"))"
 
     # Sync tags first (if enabled)
     if [[ "${SYNC_TAGS:-true}" == "true" ]]; then
@@ -317,7 +325,7 @@ sync_repository() {
                 echo "" >&2
                 log_warn "  Potential conflicts in:"
                 while IFS= read -r cfile; do
-                    echo -e "    ${RED}${cfile}${NC}" >&2
+                    echo -e "    ${RED}$(_safe_text "$cfile")${NC}" >&2
                 done <<<"$conflict_files"
             fi
 
@@ -498,7 +506,7 @@ show_status() {
         # Users can use --verbose to include fetch
 
         printf "%-35s %-15s %-10s %-10s %-10s\n" \
-            "$name" "$branch" "$dirty" "$unpushed" "$unpulled" >&2
+            "$(_strip_ctrl "$name")" "$(_strip_ctrl "$branch")" "$dirty" "$unpushed" "$unpulled" >&2
     done
 
     echo "" >&2

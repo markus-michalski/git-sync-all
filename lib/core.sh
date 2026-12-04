@@ -106,7 +106,7 @@ log_debug() {
 }
 
 log_dry() {
-    echo -e "${YELLOW}[DRY-RUN]${NC} Would: $1" >&2
+    echo -e "${YELLOW}[DRY-RUN]${NC} Would: $(_safe_text "$1")" >&2
 }
 
 # Fatal error: print message and exit
@@ -117,9 +117,13 @@ die() {
 
 # ── Cleanup Trap ─────────────────────────────────────────────────────────────
 _gsa_cleanup() {
-    # Remove lock file
+    # Remove lock file, only while it still names this process
     if [[ -n "${GSA_LOCK_FILE:-}" && -f "$GSA_LOCK_FILE" ]]; then
-        rm -f "$GSA_LOCK_FILE"
+        local lock_owner=""
+        { lock_owner=$(<"$GSA_LOCK_FILE"); } 2>/dev/null || lock_owner=""
+        if [[ "$lock_owner" == "$$" ]]; then
+            rm -f "$GSA_LOCK_FILE"
+        fi
     fi
 
     # Remove temp files
@@ -151,22 +155,262 @@ check_dependencies() {
 }
 
 # ── Lock File ────────────────────────────────────────────────────────────────
-acquire_lock() {
-    GSA_LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/git-sync-all.lock"
+# One private per-user directory, the same for interactive and cron runs.
+_gsa_lock_dir() {
+    echo "${XDG_STATE_HOME:-$HOME/.local/state}/git-sync-all"
+}
 
-    if [[ -f "$GSA_LOCK_FILE" ]]; then
-        local pid
-        pid=$(<"$GSA_LOCK_FILE")
-        if kill -0 "$pid" 2>/dev/null; then
-            die "Another instance is running (PID $pid). Remove $GSA_LOCK_FILE if stale."
-        else
-            log_warn "Removing stale lock file (PID $pid no longer running)"
-            rm -f "$GSA_LOCK_FILE"
+# Print the PID stored in a lock file, or nothing if it is missing or unreadable
+_gsa_lock_pid() {
+    local pid=""
+    { pid=$(<"$1"); } 2>/dev/null || pid=""
+    printf '%s' "$pid"
+}
+
+_gsa_pid_alive() {
+    [[ "$1" =~ ^[0-9]+$ ]] && kill -0 "$1" 2>/dev/null
+}
+
+# Short-lived mutex around the checks on the lock file. Where flock(1) exists
+# (Linux) the kernel does the work and drops the lock when the process ends,
+# so nothing can be left behind. Elsewhere a directory serves as the mutex.
+# Only `flock -n` is used, the one option every flock (util-linux, BusyBox,
+# Homebrew) has. mkdir is not exclusive on every Linux kernel, so a directory
+# is never used where flock exists.
+# GSA_NO_FLOCK=1 forces the directory variant; it exists for the tests only.
+_GSA_FLOCK_FD=""
+# Which variant the last _gsa_mutex_lock used: flock or dir (for error messages)
+_GSA_MUTEX_KIND=""
+_gsa_flock_usable() {
+    [[ -z "${GSA_NO_FLOCK:-}" ]] && command -v flock >/dev/null 2>&1
+}
+
+# $1 - mutex path. Returns 0 when held, 1 after about 10 seconds, 2 if the
+# lock file cannot be opened.
+_gsa_mutex_lock() {
+    if _gsa_flock_usable; then
+        local fd attempt
+        _GSA_MUTEX_KIND=flock
+        { exec {fd}>>"$1.flock"; } 2>/dev/null || return 2
+        local rc
+        for attempt in {1..100}; do
+            rc=0
+            flock -n "$fd" 2>/dev/null || rc=$?
+            if [[ "$rc" -eq 0 ]]; then
+                _GSA_FLOCK_FD="$fd"
+                return 0
+            fi
+            if [[ "$rc" -ne 1 ]]; then
+                # flock itself failed (for example a file system without lock
+                # support), which is not another instance holding the lock
+                exec {fd}>&-
+                _GSA_MUTEX_KIND=dir
+                _gsa_dir_mutex_lock "$1"
+                return
+            fi
+            sleep 0.1 2>/dev/null || sleep 1
+        done
+        exec {fd}>&-
+        return 1
+    fi
+    _GSA_MUTEX_KIND=dir
+    _gsa_dir_mutex_lock "$1"
+}
+
+# Directory variant: mkdir is atomic on local file systems of macOS and Windows.
+# The directory holds the PID of its owner. A mutex whose owner no longer runs
+# is removed (see _gsa_mutex_reap).
+_gsa_dir_mutex_lock() {
+    local mutex="$1" attempt holder
+    for attempt in {1..100}; do
+        if mkdir "$mutex" 2>/dev/null; then
+            if ! echo $$ >"$mutex/pid" 2>/dev/null; then
+                rm -f "$mutex/pid"
+                rmdir "$mutex" 2>/dev/null || true
+                return 1
+            fi
+            return 0
         fi
+        holder="$(_gsa_lock_pid "$mutex/pid")"
+        if [[ -n "$holder" ]]; then
+            _gsa_pid_alive "$holder" || _gsa_mutex_reap "$mutex" "$holder"
+        elif [[ -n "$(find "$mutex" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
+            # No pid file and older than a minute: its creator died before writing it
+            _gsa_mutex_reap "$mutex" ""
+        fi
+        sleep 0.1 2>/dev/null || sleep 1
+    done
+    return 1
+}
+
+# Remove a mutex whose owner is gone. Several waiters can see the same dead
+# owner, so reapers of one owner exclude each other through a guard directory
+# named after it. The pid file is moved aside before it is judged, so even two
+# reapers at once cannot remove a mutex that someone else took in the meantime:
+# a pid file that does not name the dead owner is put back.
+# $1 - mutex directory, $2 - the dead owner's PID (empty: mutex without pid file)
+_gsa_mutex_reap() {
+    local mutex="$1" owner="$2" guard current taken
+    guard="$mutex.reap.${owner:-none}"
+    if ! mkdir "$guard" 2>/dev/null; then
+        _gsa_guard_clear "$guard"
+        return 0
+    fi
+    if [[ -n "$owner" ]]; then
+        taken="$mutex/pid.reap.$$"
+        if mv "$mutex/pid" "$taken" 2>/dev/null; then
+            current="$(_gsa_lock_pid "$taken")"
+            if [[ "$current" == "$owner" ]]; then
+                rm -f "$taken"
+                rmdir "$mutex" 2>/dev/null || true
+            else
+                mv "$taken" "$mutex/pid" 2>/dev/null || rm -f "$taken"
+            fi
+        fi
+    elif [[ -z "$(_gsa_lock_pid "$mutex/pid")" ]] \
+        && [[ -n "$(find "$mutex" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
+        _gsa_mutex_orphans "$mutex"
+        # an empty pid file: its creator died before writing the PID
+        # (only if the file itself is old, so a holder still writing is never hit)
+        if [[ ! -s "$mutex/pid" && -n "$(find "$mutex/pid" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
+            rm -f "$mutex/pid"
+        fi
+        rmdir "$mutex" 2>/dev/null || true
+    fi
+    rmdir "$guard" 2>/dev/null || true
+}
+
+# A reaper killed while it held a pid file aside leaves that file behind. If its
+# reaper is gone, the file is put back as the pid file (the next attempt then
+# judges that owner the normal way) or, if there is a pid file already, removed.
+_gsa_mutex_orphans() {
+    local mutex="$1" aside reaper
+    for aside in "$mutex"/pid.reap.*; do
+        [[ -e "$aside" ]] || continue
+        reaper="${aside##*.}"
+        _gsa_pid_alive "$reaper" && continue
+        if [[ -e "$mutex/pid" ]]; then
+            rm -f "$aside"
+        else
+            mv "$aside" "$mutex/pid" 2>/dev/null || rm -f "$aside"
+        fi
+    done
+}
+
+# A guard older than a minute belongs to a reaper that died. It is moved aside
+# (atomic, so only one waiter gets it) and removed; the next attempt retries.
+# If the path held a live reaper's fresh guard instead, that reaper loses its
+# exclusion, which is harmless: see _gsa_mutex_reap.
+_gsa_guard_clear() {
+    local guard="$1" aside="$1.stale.$$"
+    [[ -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]] || return 0
+    mv "$guard" "$aside" 2>/dev/null || return 0
+    rmdir "$aside" 2>/dev/null || true
+}
+
+# A reaper may hold the pid file aside for a moment, which makes rmdir fail, so
+# removing is retried until the directory is gone.
+_gsa_mutex_unlock() {
+    if [[ -n "$_GSA_FLOCK_FD" ]]; then
+        local fd="$_GSA_FLOCK_FD"
+        _GSA_FLOCK_FD=""
+        exec {fd}>&-
+        return 0
+    fi
+    local attempt
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        rm -f "$1/pid"
+        rmdir "$1" 2>/dev/null && return 0
+        [[ -d "$1" ]] || return 0
+        sleep 0.05 2>/dev/null || sleep 1
+    done
+    return 0
+}
+
+# Empty reap guards older than a minute belong to reapers that died after their
+# mutex was gone; nothing else would ever remove them. rmdir only takes empty ones.
+_gsa_sweep_guards() {
+    local guard
+    for guard in "$1".reap.*; do
+        if [[ -d "$guard" && -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
+            rmdir "$guard" 2>/dev/null || true
+        fi
+    done
+}
+
+# Everything that checks, removes or creates the lock file happens while holding
+# the mutex, so two starting instances can never both get the lock.
+acquire_lock() {
+    local lock_dir lock_file mutex pid
+    lock_dir="$(_gsa_lock_dir)"
+    if [[ ! -d "$lock_dir" ]]; then
+        { mkdir -p "$lock_dir" && chmod 700 "$lock_dir"; } 2>/dev/null \
+            || die "Cannot create lock directory: $lock_dir"
+    fi
+    lock_file="$lock_dir/git-sync-all.lock"
+    mutex="$lock_file.mutex"
+
+    if [[ -L "$lock_file" ]]; then
+        die "Lock path is a symbolic link: $lock_file. Remove it and try again."
+    fi
+    if [[ -d "$lock_file" ]]; then
+        die "Lock path is a directory: $lock_file. Remove it and try again."
     fi
 
-    echo $$ >"$GSA_LOCK_FILE"
+    local mutex_rc=0
+    _gsa_mutex_lock "$mutex" || mutex_rc=$?
+    if [[ "$mutex_rc" -eq 2 ]]; then
+        die "Cannot open $mutex.flock. Check the permissions of $lock_dir."
+    elif [[ "$mutex_rc" -ne 0 ]]; then
+        if [[ "$_GSA_MUTEX_KIND" == flock ]]; then
+            die "Could not lock $mutex.flock within 10 seconds. Another instance is probably starting; try again."
+        fi
+        die "Could not lock $mutex within 10 seconds. If no other instance is running, remove it (and $mutex.reap.*)."
+    fi
+
+    [[ -n "$_GSA_FLOCK_FD" ]] || _gsa_sweep_guards "$mutex"
+
+    pid="$(_gsa_lock_pid "$lock_file")"
+    if _gsa_pid_alive "$pid"; then
+        _gsa_mutex_unlock "$mutex"
+        die "Another instance is running (PID $pid). Remove $lock_file if stale."
+    fi
+
+    if [[ -e "$lock_file" ]]; then
+        log_warn "Removing stale lock file"
+        rm -f "$lock_file"
+    fi
+
+    # noclobber: create the file only if it does not exist yet
+    if ! (
+        set -o noclobber
+        echo $$ >"$lock_file"
+    ) 2>/dev/null; then
+        _gsa_mutex_unlock "$mutex"
+        die "Could not create lock file: $lock_file"
+    fi
+    _gsa_mutex_unlock "$mutex"
+
+    # Only set after success, so the exit cleanup never removes another run's lock
+    GSA_LOCK_FILE="$lock_file"
     log_debug "Lock acquired: $GSA_LOCK_FILE (PID $$)"
+}
+
+# ── Safe Text Output ─────────────────────────────────────────────────────────
+# Values from outside (file names, repo names, paths) are printed with
+# `echo -e`, which would turn text like \033 into real escape sequences.
+# Doubles backslashes and replaces control characters so the text stays literal.
+_safe_text() {
+    local text="$1"
+    text="${text//\\/\\\\}"
+    text="${text//[[:cntrl:]]/?}"
+    printf '%s' "$text"
+}
+
+# Same for values printed with printf '%s', which needs no backslash escaping
+_strip_ctrl() {
+    local text="$1"
+    printf '%s' "${text//[[:cntrl:]]/?}"
 }
 
 # ── Environment Setup ────────────────────────────────────────────────────────
