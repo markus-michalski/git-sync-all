@@ -258,6 +258,13 @@ if command -v flock >/dev/null 2>&1; then
     env -u GSA_NO_FLOCK HOME="$home_dir" bash -c "source '$PROJECT_DIR/lib/core.sh'; flock() { return 65; }; acquire_lock" >/dev/null 2>&1 || broken_rc=$?
     assert_eq "0" "$broken_rc" "a failing flock falls back to the directory mutex" || true
 
+    # After the fallback a timeout is reported for the directory mutex
+    home_dir=$(_new_home)
+    mkdir -p "$home_dir/.local/state/git-sync-all/git-sync-all.lock.mutex"
+    echo $$ >"$home_dir/.local/state/git-sync-all/git-sync-all.lock.mutex/pid"
+    fb_out=$(env -u GSA_NO_FLOCK HOME="$home_dir" bash -c "source '$PROJECT_DIR/lib/core.sh'; flock() { return 65; }; acquire_lock" 2>&1) || true
+    assert_contains "$fb_out" "remove it" "timeout after the fallback names the directory mutex" || true
+
     # The lock file of the mutex cannot be opened: clear message, no waiting
     home_dir=$(_new_home)
     mkdir -p "$home_dir/.local/state/git-sync-all/git-sync-all.lock.mutex.flock"

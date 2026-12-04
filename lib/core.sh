@@ -179,6 +179,8 @@ _gsa_pid_alive() {
 # is never used where flock exists.
 # GSA_NO_FLOCK=1 forces the directory variant; it exists for the tests only.
 _GSA_FLOCK_FD=""
+# Which variant the last _gsa_mutex_lock used: flock or dir (for error messages)
+_GSA_MUTEX_KIND=""
 _gsa_flock_usable() {
     [[ -z "${GSA_NO_FLOCK:-}" ]] && command -v flock >/dev/null 2>&1
 }
@@ -188,6 +190,7 @@ _gsa_flock_usable() {
 _gsa_mutex_lock() {
     if _gsa_flock_usable; then
         local fd attempt
+        _GSA_MUTEX_KIND=flock
         { exec {fd}>>"$1.flock"; } 2>/dev/null || return 2
         local rc
         for attempt in {1..100}; do
@@ -201,6 +204,7 @@ _gsa_mutex_lock() {
                 # flock itself failed (for example a file system without lock
                 # support), which is not another instance holding the lock
                 exec {fd}>&-
+                _GSA_MUTEX_KIND=dir
                 _gsa_dir_mutex_lock "$1"
                 return
             fi
@@ -209,6 +213,7 @@ _gsa_mutex_lock() {
         exec {fd}>&-
         return 1
     fi
+    _GSA_MUTEX_KIND=dir
     _gsa_dir_mutex_lock "$1"
 }
 
@@ -357,7 +362,7 @@ acquire_lock() {
     if [[ "$mutex_rc" -eq 2 ]]; then
         die "Cannot open $mutex.flock. Check the permissions of $lock_dir."
     elif [[ "$mutex_rc" -ne 0 ]]; then
-        if [[ -n "$_GSA_FLOCK_FD" ]] || _gsa_flock_usable; then
+        if [[ "$_GSA_MUTEX_KIND" == flock ]]; then
             die "Could not lock $mutex.flock within 10 seconds. Another instance is probably starting; try again."
         fi
         die "Could not lock $mutex within 10 seconds. If no other instance is running, remove it (and $mutex.reap.*)."
