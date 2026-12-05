@@ -37,161 +37,135 @@ for _gsa_lib in core config cli repo-discovery git-ops sync inventory issues; do
 done
 unset _gsa_lib
 
-# ── Main ─────────────────────────────────────────────────────────────────────
-main() {
-    # 1. Parse CLI args (before config, to get --config path and early exits).
-    # --help and --version leave here and need no namerefs, so they still work
-    # on an old Bash.
-    parse_args "$@"
+# ── Inventory Mode Helpers ─────────────────────────────────────────────────
+# Resolve the inventory file and group the verify/issues modes act on.
+# Prints "<file>\t<group>".
+_gsa_inventory_target() {
+    local inv_file="${INVENTORY_FILE:-${SYNC_INVENTORY_FILE:-}}"
+    [[ -z "$inv_file" ]] && inv_file="$(_resolve_inventory_path)"
+    local group="${INVENTORY_GROUP:-${SYNC_VERIFY_GROUP:-all}}"
+    printf '%s\t%s\n' "$inv_file" "$group"
+}
 
-    # Abort early on Bash < 4.3 (namerefs) with a clear message, before the
-    # first function that uses one runs.
-    _gsa_require_bash || exit 1
+# Explain an empty repo list: either the group does not exist (list the groups
+# that do) or it exists but holds no repos.
+_gsa_report_empty_group() {
+    local inv_file="$1" group="$2"
+    local -a _available_groups=()
+    mapfile -t _available_groups < <(list_inventory_groups "$inv_file")
+    local _group_exists=false
+    local _ag
+    for _ag in "${_available_groups[@]}"; do
+        [[ "$_ag" == "$group" ]] && _group_exists=true
+    done
 
-    # 2. Load config (respects CONFIG_FILE from CLI)
-    load_config "${CONFIG_FILE:-}"
+    if [[ "$_group_exists" == "false" ]]; then
+        log_warn "No group '${group}' found in inventory: ${inv_file}"
+        log_info "Available groups: $(
+            IFS=', '
+            echo "${_available_groups[*]}"
+        )"
+        log_info "Use --group <name> or set SYNC_VERIFY_GROUP in config."
+    else
+        log_warn "No repos found in inventory for group: $group"
+    fi
+}
 
-    # 3. Apply CLI overrides (they take priority over config)
-    apply_cli_overrides
+# ── Mode: --verify ───────────────────────────────────────────────────────────
+# Returns 0 when nothing is missing, 1 when the inventory lists repos not on disk.
+run_verify() {
+    local inv_file group
+    IFS=$'\t' read -r inv_file group < <(_gsa_inventory_target)
 
-    # 4. Setup environment (color detection, lock file, dependency check)
-    setup_environment
+    log_info "Verifying inventory: ${inv_file}"
+    log_info "Group: ${group}"
+    log_info "Scanning: ${SYNC_BASE_DIRS//:/, }"
+    echo "" >&2
 
-    # 5. Print header
-    log_info "git-sync-all v${GSA_VERSION}"
+    local -a inv_repos=()
+    parse_inventory inv_repos "$inv_file" "$group"
 
-    # 6. Handle verify mode
-    if [[ "${VERIFY_MODE:-false}" == "true" ]]; then
-        local inv_file="${INVENTORY_FILE:-${SYNC_INVENTORY_FILE:-}}"
-        [[ -z "$inv_file" ]] && inv_file="$(_resolve_inventory_path)"
-
-        local group="${INVENTORY_GROUP:-${SYNC_VERIFY_GROUP:-all}}"
-
-        log_info "Verifying inventory: ${inv_file}"
-        log_info "Group: ${group}"
-        log_info "Scanning: ${SYNC_BASE_DIRS//:/, }"
-        echo "" >&2
-
-        local -a inv_repos=()
-        parse_inventory inv_repos "$inv_file" "$group"
-
-        if [[ ${#inv_repos[@]} -eq 0 ]]; then
-            # Check if the group actually exists in the inventory
-            local -a _available_groups=()
-            mapfile -t _available_groups < <(list_inventory_groups "$inv_file")
-            local _group_exists=false
-            local _ag
-            for _ag in "${_available_groups[@]}"; do
-                [[ "$_ag" == "$group" ]] && _group_exists=true
-            done
-
-            if [[ "$_group_exists" == "false" ]]; then
-                log_warn "No group '${group}' found in inventory: ${inv_file}"
-                log_info "Available groups: $(
-                    IFS=', '
-                    echo "${_available_groups[*]}"
-                )"
-                log_info "Use --group <name> or set SYNC_VERIFY_GROUP in config."
-            else
-                log_warn "No repos found in inventory for group: $group"
-            fi
-            exit 0
-        fi
-
-        local verify_stats
-        verify_stats=$(verify_inventory inv_repos)
-
-        local verify_missing
-        verify_missing=$(echo "$verify_stats" | cut -d: -f3)
-
-        # Check for repos on disk not in inventory
-        # Always use ALL groups for untracked detection, regardless of --group filter
-        local -a all_inv_repos=()
-        local -a all_groups=()
-        mapfile -t all_groups < <(list_inventory_groups "$inv_file")
-        local _g
-        for _g in "${all_groups[@]}"; do
-            local -a _g_repos=()
-            parse_inventory _g_repos "$inv_file" "$_g"
-            all_inv_repos+=("${_g_repos[@]}")
-        done
-
-        local -a untracked_repos=()
-        find_untracked_repos untracked_repos all_inv_repos
-
-        if [[ ${#untracked_repos[@]} -gt 0 ]]; then
-            local cleanup_stats
-            cleanup_stats=$(offer_cleanup_untracked untracked_repos)
-        fi
-
-        [[ "$verify_missing" -gt 0 ]] && exit 1
-        exit 0
+    if [[ ${#inv_repos[@]} -eq 0 ]]; then
+        _gsa_report_empty_group "$inv_file" "$group"
+        return 0
     fi
 
-    # 7. Handle issues mode
-    if [[ "${ISSUES_MODE:-false}" == "true" ]]; then
-        local inv_file="${INVENTORY_FILE:-${SYNC_INVENTORY_FILE:-}}"
-        [[ -z "$inv_file" ]] && inv_file="$(_resolve_inventory_path)"
+    local verify_stats
+    verify_stats=$(verify_inventory inv_repos)
 
-        local group="${INVENTORY_GROUP:-${SYNC_VERIFY_GROUP:-all}}"
+    local verify_missing
+    verify_missing=$(echo "$verify_stats" | cut -d: -f3)
 
-        log_info "Checking open issues"
-        log_info "Inventory: ${inv_file}"
-        log_info "Group: ${group}"
-        echo "" >&2
+    # Check for repos on disk not in inventory.
+    # Always use ALL groups for untracked detection, regardless of --group filter.
+    local -a all_inv_repos=()
+    local -a all_groups=()
+    mapfile -t all_groups < <(list_inventory_groups "$inv_file")
+    local _g
+    for _g in "${all_groups[@]}"; do
+        local -a _g_repos=()
+        parse_inventory _g_repos "$inv_file" "$_g"
+        all_inv_repos+=("${_g_repos[@]}")
+    done
 
-        local -a inv_repos=()
-        parse_inventory inv_repos "$inv_file" "$group"
+    local -a untracked_repos=()
+    find_untracked_repos untracked_repos all_inv_repos
 
-        if [[ ${#inv_repos[@]} -eq 0 ]]; then
-            # Check if the group actually exists in the inventory
-            local -a _available_groups=()
-            mapfile -t _available_groups < <(list_inventory_groups "$inv_file")
-            local _group_exists=false
-            local _ag
-            for _ag in "${_available_groups[@]}"; do
-                [[ "$_ag" == "$group" ]] && _group_exists=true
-            done
-
-            if [[ "$_group_exists" == "false" ]]; then
-                log_warn "No group '${group}' found in inventory: ${inv_file}"
-                log_info "Available groups: $(
-                    IFS=', '
-                    echo "${_available_groups[*]}"
-                )"
-                log_info "Use --group <name> or set SYNC_VERIFY_GROUP in config."
-            else
-                log_warn "No repos found in inventory for group: $group"
-            fi
-            exit 0
-        fi
-
-        local issue_stats
-        issue_stats=$(show_issues inv_repos)
-
-        local repos_with_issues
-        repos_with_issues=$(echo "$issue_stats" | cut -d: -f2)
-        [[ "$repos_with_issues" -gt 0 ]] && exit 1
-        exit 0
+    if [[ ${#untracked_repos[@]} -gt 0 ]]; then
+        local cleanup_stats
+        cleanup_stats=$(offer_cleanup_untracked untracked_repos)
     fi
 
+    [[ "$verify_missing" -gt 0 ]] && return 1
+    return 0
+}
+
+# ── Mode: --issues ───────────────────────────────────────────────────────────
+# Returns 0 when no repo has open issues, 1 when at least one does.
+run_issues() {
+    local inv_file group
+    IFS=$'\t' read -r inv_file group < <(_gsa_inventory_target)
+
+    log_info "Checking open issues"
+    log_info "Inventory: ${inv_file}"
+    log_info "Group: ${group}"
+    echo "" >&2
+
+    local -a inv_repos=()
+    parse_inventory inv_repos "$inv_file" "$group"
+
+    if [[ ${#inv_repos[@]} -eq 0 ]]; then
+        _gsa_report_empty_group "$inv_file" "$group"
+        return 0
+    fi
+
+    local issue_stats
+    issue_stats=$(show_issues inv_repos)
+
+    local repos_with_issues
+    repos_with_issues=$(echo "$issue_stats" | cut -d: -f2)
+    [[ "$repos_with_issues" -gt 0 ]] && return 1
+    return 0
+}
+
+# ── Mode: default sync / --status ────────────────────────────────────────────
+# Returns 0 on success, 1 when a repo failed, 130 when the user aborted the run.
+run_sync() {
     log_info "Scanning: ${SYNC_BASE_DIRS//:/, }"
     log_debug "Hostname: $(hostname)"
     [[ "${DRY_RUN:-false}" == "true" ]] && log_warn "DRY-RUN mode (no changes will be made)"
     echo "" >&2
 
-    # 7. Discover repositories
     local -a repos=()
     discover_repos repos
 
     if [[ ${#repos[@]} -eq 0 ]]; then
         log_warn "No Git repositories found in: ${SYNC_BASE_DIRS//:/, }"
-        exit 0
+        return 0
     fi
 
     echo "" >&2
 
-    # 8. Run sync or status-only
     local stats
     local sync_rc=0
     if [[ "${STATUS_ONLY:-false}" == "true" ]]; then
@@ -202,19 +176,51 @@ main() {
         stats=$(sync_all repos) || sync_rc=$?
     fi
 
-    # 9. Print summary
     print_summary "$stats"
     if [[ "$sync_rc" -eq 10 ]]; then
         log_warn "Run aborted by user; remaining repositories were not processed"
     fi
 
-    # 10. Exit code: failures first, then a user abort (130, as after Ctrl-C),
-    # so a wrapper can tell an incomplete run from a complete one
+    # Failures first, then a user abort (130, as after Ctrl-C), so a wrapper can
+    # tell an incomplete run from a complete one.
     local failed
     failed=$(echo "$stats" | cut -d: -f5)
-    [[ "$failed" -gt 0 ]] && exit 1
-    [[ "$sync_rc" -eq 10 ]] && exit 130
-    exit 0
+    [[ "$failed" -gt 0 ]] && return 1
+    [[ "$sync_rc" -eq 10 ]] && return 130
+    return 0
+}
+
+# ── Main ─────────────────────────────────────────────────────────────────────
+# Only main() exits; the mode handlers and libraries return status codes.
+main() {
+    # Turn on strict mode and install the cleanup/signal traps.
+    gsa_init
+
+    # Parse CLI args first (to get --config path and early exits). --help and
+    # --version leave here and need no namerefs, so they still work on old Bash.
+    parse_args "$@"
+
+    # Abort on Bash < 4.3 (namerefs) with a clear message, before the first
+    # function that uses one runs.
+    _gsa_require_bash || exit 1
+
+    load_config "${CONFIG_FILE:-}"
+    apply_cli_overrides
+    setup_environment
+    log_info "git-sync-all v${GSA_VERSION}"
+
+    if [[ "${VERIFY_MODE:-false}" == "true" ]]; then
+        run_verify
+        exit $?
+    fi
+
+    if [[ "${ISSUES_MODE:-false}" == "true" ]]; then
+        run_issues
+        exit $?
+    fi
+
+    run_sync
+    exit $?
 }
 
 main "$@"

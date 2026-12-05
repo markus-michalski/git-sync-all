@@ -11,8 +11,10 @@
 [[ -n "${_GSA_CORE_LOADED:-}" ]] && return 0
 _GSA_CORE_LOADED=1
 
-# ── Strict Mode ──────────────────────────────────────────────────────────────
-set -euo pipefail
+# ── Strict Mode and Traps ────────────────────────────────────────────────────
+# Both live in gsa_init (further down), not here: sourcing a library must not
+# change the caller's shell options or traps. The entry point calls gsa_init as
+# its first step.
 
 # ── Global State ─────────────────────────────────────────────────────────────
 declare -a _GSA_TEMP_FILES=()
@@ -274,9 +276,17 @@ _gsa_on_signal() {
     exit $((128 + signum))
 }
 
-trap _gsa_cleanup EXIT
-trap '_gsa_on_signal 2' INT
-trap '_gsa_on_signal 15' TERM
+# ── Explicit Initialisation ──────────────────────────────────────────────────
+# Turn on strict mode and install the cleanup/signal traps. Called once by the
+# entry point as its first step. Kept out of source time so that sourcing a
+# library leaves the caller's shell options and traps untouched (issue #13);
+# tests that drive functions which rely on these call gsa_init themselves.
+gsa_init() {
+    set -euo pipefail
+    trap _gsa_cleanup EXIT
+    trap '_gsa_on_signal 2' INT
+    trap '_gsa_on_signal 15' TERM
+}
 
 # ── Bash Version Guard ───────────────────────────────────────────────────────
 # Namerefs (local -n) are used throughout (sync_all, show_status, show_issues,

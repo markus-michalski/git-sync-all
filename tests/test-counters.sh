@@ -4,9 +4,9 @@
 # Tests: Counter increments are errexit-safe (issue #11)
 #
 # `((var++))` and `((var += n))` return exit status 1 when the old value is 0.
-# Under `set -euo pipefail` (set in lib/core.sh) that aborts the script as soon
-# as such a counter is touched outside a command substitution. These tests lock
-# in the fix (`var=$((var + 1))`) and guard against the pattern creeping back.
+# Under `set -euo pipefail` that aborts the script as soon as such a counter is
+# touched outside a command substitution. These tests lock in the fix
+# (`var=$((var + 1))`) and guard against the pattern creeping back.
 ################################################################################
 
 set -euo pipefail
@@ -46,8 +46,9 @@ assert_eq "" "$matches" "no ((var++))/((var+=n)) counter statements remain in bi
 #
 # The call runs in a *separate* bash process. A ( ) subshell or a wrapping
 # `|| rc=$?` would suspend errexit inside the tested command, hiding the bug;
-# a fresh process keeps its own `set -euo pipefail` (from core.sh) active, so
-# the first `((total++))` on a zero counter genuinely aborts before the fix.
+# a fresh process keeps its own `set -euo pipefail` (set in the driver below)
+# active, so the first `((total++))` on a zero counter genuinely aborts before
+# the fix.
 echo ""
 echo "-- functional: show_status runs outside command substitution --"
 
