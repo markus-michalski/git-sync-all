@@ -53,6 +53,7 @@ _run_bin() {
 _make_gh_stub() {
     local dir="$1" issues="$2"
     mkdir -p "$dir"
+    # shellcheck disable=SC2016 # single quotes are intentional: the stub expands $1 $2 itself
     {
         echo '#!/usr/bin/env bash'
         echo 'case "$1 $2" in'

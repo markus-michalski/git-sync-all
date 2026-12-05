@@ -102,6 +102,7 @@ log_warn() {
 # progress chatter), e.g. a repository that would be silently ignored.
 log_warn_always() {
     printf '%b[WARN]%b  %s\n' "${YELLOW:-}" "${NC:-}" "$1" >&2
+    return 0
 }
 
 log_info() {

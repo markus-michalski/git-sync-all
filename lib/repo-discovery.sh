@@ -97,11 +97,13 @@ scan_repos_by_name() {
         name="${_srn_dup_names[$i]}"
         [[ -n "${_srn_shown[$name]+x}" ]] && continue
         _srn_shown["$name"]=1
-        log_warn_always "Duplicate repository name '$(_safe_text "$name")' at more than one path; using the first and ignoring the rest:"
-        log_warn_always "    $(_safe_text "${_srn_map[$name]}") (used)"
+        # log_warn_always prints with printf '%s', so _strip_ctrl (no backslash
+        # doubling) is the matching sanitizer, not _safe_text.
+        log_warn_always "Duplicate repository name '$(_strip_ctrl "$name")' at more than one path; using the first and ignoring the rest:"
+        log_warn_always "    $(_strip_ctrl "${_srn_map[$name]}") (used)"
         for j in "${!_srn_dup_names[@]}"; do
             if [[ "${_srn_dup_names[$j]}" == "$name" ]]; then
-                log_warn_always "    $(_safe_text "${_srn_dup_paths[$j]}") (ignored)"
+                log_warn_always "    $(_strip_ctrl "${_srn_dup_paths[$j]}") (ignored)"
             fi
         done
     done

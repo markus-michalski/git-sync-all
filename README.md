@@ -69,7 +69,8 @@ git-sync-all -v
 -V, --version        Show version and exit
 -n, --dry-run        Show what would happen, change nothing
 -v, --verbose        Increase verbosity (stackable: -vv)
--q, --quiet          Suppress all output except errors
+-q, --quiet          Suppress all output except errors and data-integrity
+                     warnings (e.g. duplicate repository names)
 -y, --yes            Auto-confirm all repositories
 -c, --config FILE    Use specific config file
 --init-config        Create default config at XDG location

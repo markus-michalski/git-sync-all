@@ -254,6 +254,23 @@ SYNC_SCAN_DEPTH=3
 quiet_warn=$(SYNC_VERBOSITY=0 scan_repos_by_name quiet_map 2>&1 >/dev/null) || true
 assert_contains "$quiet_warn" "Duplicate repository name" "the duplicate warning is shown at SYNC_VERBOSITY=0" || true
 
+# ── Test: a backslash in a path is shown as it is on disk (#18) ──────────────
+echo ""
+echo "-- scan_repos_by_name: backslash in a path --"
+
+bs_dir=$(mktemp -d)
+_TEST_DIRS+=("$bs_dir")
+mkdir -p "$bs_dir/a" "$bs_dir/b"
+create_single_mock_repo "$bs_dir/a" 'with\back'
+create_single_mock_repo "$bs_dir/b" 'with\back'
+
+declare -A bs_map=()
+SYNC_BASE_DIRS="$bs_dir"
+SYNC_SCAN_DEPTH=3
+bs_warn=$(SYNC_VERBOSITY=1 scan_repos_by_name bs_map 2>&1 >/dev/null) || true
+assert_contains "$bs_warn" "$bs_dir/a/with\\back (used)" "the used path shows its single backslash" || true
+assert_contains "$bs_warn" "$bs_dir/b/with\\back (ignored)" "the ignored path shows its single backslash" || true
+
 # ── Cleanup ──────────────────────────────────────────────────────────────────
 cleanup_all
 print_test_results

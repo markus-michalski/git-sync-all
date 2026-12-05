@@ -205,7 +205,8 @@ ${YELLOW:-}OPTIONS${NC:-}
     -V, --version        Show version and exit
     -n, --dry-run        Show what would happen, change nothing
     -v, --verbose        Increase verbosity (can stack: -vv)
-    -q, --quiet          Suppress all output except errors
+    -q, --quiet          Suppress all output except errors and data-integrity
+                         warnings (e.g. duplicate repository names)
     -y, --yes            Auto-confirm all repositories (no prompts)
     -c, --config FILE    Use specific config file
 
