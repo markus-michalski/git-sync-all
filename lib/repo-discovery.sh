@@ -49,6 +49,68 @@ discover_repos() {
     log_info "Found ${#_result[@]} repositories"
 }
 
+# ── Scan Repos by Name ───────────────────────────────────────────────────────
+# Scans SYNC_BASE_DIRS once and fills the named associative array with a
+# repo-name -> path map (no include/exclude filtering, no remote check — callers
+# that need those use discover_repos). Scanning once and reusing the map avoids
+# re-walking the disk for every lookup.
+#
+# The map is keyed by directory basename. When the same basename is found at
+# more than one path, the first one (base-dir order, then sorted within a dir)
+# wins and a clear warning lists the paths that are ignored, so a silent
+# overwrite can no longer hide a repo.
+#
+# Args:
+#   $1 - nameref: output associative array (name -> path)
+scan_repos_by_name() {
+    local -n _srn_map=$1
+    _srn_map=()
+
+    # Paths that lost against an earlier one with the same name, kept in two
+    # parallel arrays (not a joined string, so any character in a path is safe)
+    local -a _srn_dup_names=() _srn_dup_paths=()
+
+    local IFS=":"
+    local base_dir
+    for base_dir in $SYNC_BASE_DIRS; do
+        local find_depth=$((SYNC_SCAN_DEPTH + 1))
+        while IFS= read -r -d '' git_dir; do
+            local repo_dir repo_name
+            repo_dir="$(dirname "$git_dir")"
+            repo_name="$(basename "$repo_dir")"
+            if [[ -z "${_srn_map[$repo_name]+x}" ]]; then
+                _srn_map["$repo_name"]="$repo_dir"
+            elif [[ "${_srn_map[$repo_name]}" != "$repo_dir" ]]; then
+                _srn_dup_names+=("$repo_name")
+                _srn_dup_paths+=("$repo_dir")
+            fi
+        done < <(find "$base_dir" -maxdepth "$find_depth" \
+            -type d -name ".git" -print0 2>/dev/null | sort -z)
+    done
+    unset IFS
+
+    # Warn once per duplicated name, listing the used path and every ignored
+    # one. Shown even with --quiet: an ignored repo is not progress chatter.
+    local -A _srn_shown=()
+    local i j name
+    for i in "${!_srn_dup_names[@]}"; do
+        name="${_srn_dup_names[$i]}"
+        [[ -n "${_srn_shown[$name]+x}" ]] && continue
+        _srn_shown["$name"]=1
+        # log_warn_always prints with printf '%s', so _strip_ctrl (no backslash
+        # doubling) is the matching sanitizer, not _safe_text.
+        log_warn_always "Duplicate repository name '$(_strip_ctrl "$name")' at more than one path; using the first and ignoring the rest:"
+        log_warn_always "    $(_strip_ctrl "${_srn_map[$name]}") (used)"
+        for j in "${!_srn_dup_names[@]}"; do
+            if [[ "${_srn_dup_names[$j]}" == "$name" ]]; then
+                log_warn_always "    $(_strip_ctrl "${_srn_dup_paths[$j]}") (ignored)"
+            fi
+        done
+    done
+
+    log_debug "Scanned ${#_srn_map[@]} repositories by name"
+}
+
 # ── Filter Logic ─────────────────────────────────────────────────────────────
 
 # Returns 0 (true) if repo should be skipped

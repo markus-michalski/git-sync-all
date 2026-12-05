@@ -11,7 +11,7 @@ make test                       # Run test suite
 
 ## Code Style
 
-- **Shell:** Bash 4.4+, `set -euo pipefail` in core.sh only
+- **Shell:** Bash 4.3+. `set -euo pipefail` and the EXIT/INT/TERM traps are switched on by `gsa_init` (called first in `main()`), not when a library is sourced. A test that drives functions relying on them must call `gsa_init` first
 - **Indentation:** 4 spaces (see `.editorconfig`)
 - **Linting:** ShellCheck with `enable=all` (`make lint`)
 - **Formatting:** shfmt with `-i 4 -ci -bn` (`make format`)

@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The lock file always lives in `${XDG_STATE_HOME:-~/.local/state}/git-sync-all` (created with mode 700), instead of `$XDG_RUNTIME_DIR` or `/tmp`, so interactive and cron runs use the same lock
 - File, repository and path names are shown literally in prompts, lists and the status table
 - The minimum Bash version is now documented as 4.3 (namerefs were already in use). On an older Bash the tool stops at once with a clear message instead of an obscure runtime error (`--help` and `--version` still work), and the Windows installer checks for 4.3 as well
+- When more than one repository on disk has the same directory name, `--verify` and `--issues` now warn (also with `--quiet`) and keep the first one found (base-directory order, then sorted within a directory) instead of silently picking one
 
 ### Deprecated
 - Nothing yet
@@ -38,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A lock file that is a symbolic link or contains no valid PID is handled safely
 - `--version` and the startup line report the real version again instead of a stale `1.0.0`
 - The git version check no longer relies on `grep -P` (GNU-only), so it works with the BSD grep on macOS instead of reporting an empty version
+- Temporary files used to capture command output are removed when a run is aborted mid-repository, instead of being left behind
 
 ### Security
 - Nothing yet

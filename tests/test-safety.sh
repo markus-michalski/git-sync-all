@@ -32,11 +32,13 @@ esac
 # The deterministic mutex tests exercise the directory variant
 export GSA_NO_FLOCK=1
 
+# gsa_init after sourcing puts the inner shell in the state a real run is in
+# (strict mode + cleanup/signal traps); sourcing alone no longer does this (#13).
 _run_isolated() {
     local home_dir="$1"
     local snippet="$2"
     env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME HOME="$home_dir" \
-        bash -c "source '$PROJECT_DIR/lib/core.sh'; source '$PROJECT_DIR/lib/config.sh'; $snippet" 2>&1
+        bash -c "source '$PROJECT_DIR/lib/core.sh'; source '$PROJECT_DIR/lib/config.sh'; gsa_init; $snippet" 2>&1
 }
 
 # Print the permission bits of a path (GNU or BSD stat)
@@ -76,7 +78,7 @@ assert_eq "$expected_lock" "$lock_path" \
 
 # shellcheck disable=SC2016
 runtime_path=$(env -u XDG_STATE_HOME HOME="$home_dir" XDG_RUNTIME_DIR="$home_dir" \
-    bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock; echo \"\$GSA_LOCK_FILE\"" 2>&1 | tail -1)
+    bash -c "source '$PROJECT_DIR/lib/core.sh'; gsa_init; acquire_lock; echo \"\$GSA_LOCK_FILE\"" 2>&1 | tail -1)
 assert_eq "$expected_lock" "$runtime_path" \
     "lock location does not depend on XDG_RUNTIME_DIR" || true
 
@@ -94,7 +96,7 @@ home_dir=$(_new_home)
 lock_file="$home_dir/.local/state/git-sync-all/git-sync-all.lock"
 
 env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME HOME="$home_dir" \
-    bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock; sleep 5 & wait \$!" >/dev/null 2>&1 &
+    bash -c "source '$PROJECT_DIR/lib/core.sh'; gsa_init; acquire_lock; sleep 5 & wait \$!" >/dev/null 2>&1 &
 holder_pid=$!
 
 for _ in $(seq 1 50); do
@@ -226,7 +228,7 @@ for lockmode in flock dir; do
             pids=()
             for i in $(seq 1 "$starts"); do
                 env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME -u GSA_NO_FLOCK "${nf_env[@]}" HOME="$home_dir" \
-                    bash -c "source '$PROJECT_DIR/lib/core.sh'; ${start_wait//@HOME@/$home_dir} acquire_lock; if ( set -C; : >'$home_dir/inside' ) 2>/dev/null; then echo WIN; sleep 0.3; rm -f '$home_dir/inside'; else echo OVERLAP; fi" \
+                    bash -c "source '$PROJECT_DIR/lib/core.sh'; gsa_init; ${start_wait//@HOME@/$home_dir} acquire_lock; if ( set -C; : >'$home_dir/inside' ) 2>/dev/null; then echo WIN; sleep 0.3; rm -f '$home_dir/inside'; else echo OVERLAP; fi" \
                     >"$home_dir/out.$i" 2>&1 &
                 pids+=($!)
             done
@@ -249,27 +251,27 @@ done
 if command -v flock >/dev/null 2>&1; then
     home_dir=$(_new_home)
     busybox_rc=0
-    env -u GSA_NO_FLOCK HOME="$home_dir" bash -c "source '$PROJECT_DIR/lib/core.sh'; flock() { [[ \"\$1\" == -n ]] || { echo \"flock: invalid option -- \$1\" >&2; return 1; }; command flock \"\$@\"; }; acquire_lock" >/dev/null 2>&1 || busybox_rc=$?
+    env -u GSA_NO_FLOCK HOME="$home_dir" bash -c "source '$PROJECT_DIR/lib/core.sh'; gsa_init; flock() { [[ \"\$1\" == -n ]] || { echo \"flock: invalid option -- \$1\" >&2; return 1; }; command flock \"\$@\"; }; acquire_lock" >/dev/null 2>&1 || busybox_rc=$?
     assert_eq "0" "$busybox_rc" "flock without -w (BusyBox) is supported" || true
 
     # flock itself fails (no lock support on the file system): the directory mutex takes over
     home_dir=$(_new_home)
     broken_rc=0
-    env -u GSA_NO_FLOCK HOME="$home_dir" bash -c "source '$PROJECT_DIR/lib/core.sh'; flock() { return 65; }; acquire_lock" >/dev/null 2>&1 || broken_rc=$?
+    env -u GSA_NO_FLOCK HOME="$home_dir" bash -c "source '$PROJECT_DIR/lib/core.sh'; gsa_init; flock() { return 65; }; acquire_lock" >/dev/null 2>&1 || broken_rc=$?
     assert_eq "0" "$broken_rc" "a failing flock falls back to the directory mutex" || true
 
     # After the fallback a timeout is reported for the directory mutex
     home_dir=$(_new_home)
     mkdir -p "$home_dir/.local/state/git-sync-all/git-sync-all.lock.mutex"
     echo $$ >"$home_dir/.local/state/git-sync-all/git-sync-all.lock.mutex/pid"
-    fb_out=$(env -u GSA_NO_FLOCK HOME="$home_dir" bash -c "source '$PROJECT_DIR/lib/core.sh'; flock() { return 65; }; acquire_lock" 2>&1) || true
+    fb_out=$(env -u GSA_NO_FLOCK HOME="$home_dir" bash -c "source '$PROJECT_DIR/lib/core.sh'; gsa_init; flock() { return 65; }; acquire_lock" 2>&1) || true
     assert_contains "$fb_out" "remove it" "timeout after the fallback names the directory mutex" || true
 
     # The lock file of the mutex cannot be opened: clear message, no waiting
     home_dir=$(_new_home)
     mkdir -p "$home_dir/.local/state/git-sync-all/git-sync-all.lock.mutex.flock"
     open_rc=0
-    open_out=$(env -u GSA_NO_FLOCK HOME="$home_dir" bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock" 2>&1) || open_rc=$?
+    open_out=$(env -u GSA_NO_FLOCK HOME="$home_dir" bash -c "source '$PROJECT_DIR/lib/core.sh'; gsa_init; acquire_lock" 2>&1) || open_rc=$?
     assert_ne "0" "$open_rc" "unopenable mutex file is refused" || true
     assert_contains "$open_out" "Cannot open" "message names the cause" || true
 fi
@@ -279,7 +281,7 @@ fi
 if command -v flock >/dev/null 2>&1; then
     home_dir=$(_new_home)
     env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME -u GSA_NO_FLOCK HOME="$home_dir" \
-        bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock; sleep 30" >/dev/null 2>&1 &
+        bash -c "source '$PROJECT_DIR/lib/core.sh'; gsa_init; acquire_lock; sleep 30" >/dev/null 2>&1 &
     holder_pid=$!
     for _ in $(seq 1 50); do
         [[ -s "$home_dir/.local/state/git-sync-all/git-sync-all.lock" ]] && break
@@ -287,14 +289,14 @@ if command -v flock >/dev/null 2>&1; then
     done
     second_rc=0
     second_out=$(env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME -u GSA_NO_FLOCK HOME="$home_dir" \
-        bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock" 2>&1) || second_rc=$?
+        bash -c "source '$PROJECT_DIR/lib/core.sh'; gsa_init; acquire_lock" 2>&1) || second_rc=$?
     assert_ne "0" "$second_rc" "flock: second instance is refused while the first runs" || true
     assert_contains "$second_out" "Another instance is running (PID $holder_pid)" "flock: refusal names the running instance" || true
     kill -9 "$holder_pid" 2>/dev/null || true
     wait "$holder_pid" 2>/dev/null || true
     third_rc=0
     env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME -u GSA_NO_FLOCK HOME="$home_dir" \
-        bash -c "source '$PROJECT_DIR/lib/core.sh'; acquire_lock" >/dev/null 2>&1 || third_rc=$?
+        bash -c "source '$PROJECT_DIR/lib/core.sh'; gsa_init; acquire_lock" >/dev/null 2>&1 || third_rc=$?
     assert_eq "0" "$third_rc" "flock: a killed instance leaves nothing that blocks the next start" || true
 else
     echo "  SKIP flock variant: flock not installed"
