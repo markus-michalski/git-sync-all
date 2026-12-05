@@ -37,9 +37,12 @@ test: ## Run all tests
 	@bash tests/run-tests.sh
 
 lint: ## Run ShellCheck on all scripts
-	@shellcheck bin/git-sync-all lib/*.sh
+	@shellcheck bin/git-sync-all lib/*.sh tests/*.sh
 	@echo "ShellCheck: all clean"
 
+# tests/ is deliberately not formatted: shfmt turns the unquoted associative
+# array subscripts in tests/test-inventory.sh (${_GSA_REPO_URLS[repo-two]}) into
+# arithmetic ([repo - two]), which changes the key and breaks the test.
 format: ## Check formatting with shfmt
 	@shfmt -d -i 4 -ci -bn bin/git-sync-all lib/*.sh
 	@echo "shfmt: all clean"

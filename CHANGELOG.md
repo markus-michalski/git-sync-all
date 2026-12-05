@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `SYNC_PROTECT_SECRETS` and `SYNC_PROTECT_PATTERNS`: new files that look like credentials (`.env`, `*.pem`, `id_rsa`, ...) are left out of automatic commits
 - `SYNC_NET_TIMEOUT` (default 60 seconds, 0 = no limit): fetch, pull, push and the `gh` calls are time-limited. A repository that times out counts as failed with the reason shown. Needs `timeout` (macOS: `brew install coreutils`); without it the calls run without a limit
+- A PowerShell installer (`install.ps1`) for Windows: install, link, update and uninstall git-sync-all from Git Bash or PowerShell, without `make`
 
 ### Changed
 - A repository whose fetch fails now counts as failed (it used to show as clean), so the run exits with 1. A branch without an upstream is not fetched and is not a failure, and so is a branch whose upstream is on another remote than `SYNC_REMOTE`
@@ -40,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--version` and the startup line report the real version again instead of a stale `1.0.0`
 - The git version check no longer relies on `grep -P` (GNU-only), so it works with the BSD grep on macOS instead of reporting an empty version
 - Temporary files used to capture command output are removed when a run is aborted mid-repository, instead of being left behind
+- `--init-config` no longer fails when the configured editor is missing (for example `nano` on Git Bash): it prints the config path to edit by hand instead of exiting under `set -e`
+- Shell scripts keep LF line endings on Windows checkouts (`.gitattributes`), so Bash no longer fails with `$'\r': command not found`; PowerShell, `cmd` and `bat` files keep CRLF
 
 ### Security
 - Nothing yet
