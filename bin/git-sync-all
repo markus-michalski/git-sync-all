@@ -37,6 +37,9 @@ for _gsa_lib in core config cli repo-discovery git-ops sync inventory issues; do
 done
 unset _gsa_lib
 
+# Abort early on Bash < 4.3 (namerefs) with a clear message.
+_gsa_require_bash || exit 1
+
 # ── Main ─────────────────────────────────────────────────────────────────────
 main() {
     # 1. Parse CLI args (before config, to get --config path and early exits)
