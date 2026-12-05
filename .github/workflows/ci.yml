@@ -20,11 +20,17 @@ jobs:
         uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38 # 2.0.0
         with:
           scandir: './bin ./lib ./tests'
+          # Pinned instead of the default "stable", so a new ShellCheck release
+          # cannot turn CI red unannounced. Bump by hand together with make lint.
+          version: v0.10.0
 
   format:
     name: shfmt
     runs-on: ubuntu-latest
     env:
+      # Dependabot does not track this binary: bump version and checksum by hand
+      # (checksums: https://github.com/mvdan/sh/releases, sha256sums.txt).
+      # tests/ is not format-checked on purpose, see the comment in the Makefile.
       SHFMT_VERSION: v3.10.0
       SHFMT_SHA256: 1f57a384d59542f8fac5f503da1f3ea44242f46dff969569e80b524d64b71dbc
     steps:
