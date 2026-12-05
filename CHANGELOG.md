@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A config file that is owned by another user, writable by everyone, or in a directory writable by everyone now stops the run instead of being loaded. On macOS a group-writable config file or directory (without sticky bit) is refused as well. Fix with `chmod o-w` (macOS: `chmod g-w`)
 - The lock file always lives in `${XDG_STATE_HOME:-~/.local/state}/git-sync-all` (created with mode 700), instead of `$XDG_RUNTIME_DIR` or `/tmp`, so interactive and cron runs use the same lock
 - File, repository and path names are shown literally in prompts, lists and the status table
-- The minimum Bash version is now documented as 4.3 (namerefs were already in use). On an older Bash the tool stops at once with a clear message instead of an obscure runtime error
+- The minimum Bash version is now documented as 4.3 (namerefs were already in use). On an older Bash the tool stops at once with a clear message instead of an obscure runtime error (`--help` and `--version` still work), and the Windows installer checks for 4.3 as well
 
 ### Deprecated
 - Nothing yet
