@@ -308,6 +308,7 @@ test_verify_shows_gh_clone_hint() {
     SYNC_SCAN_DEPTH=2
 
     # Override _get_github_username to return test user
+    # shellcheck disable=SC2317  # mock is invoked indirectly via verify_inventory
     _get_github_username() { echo "testuser"; }
 
     _GSA_REPO_URLS=()

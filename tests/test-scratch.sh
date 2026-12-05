@@ -36,6 +36,7 @@ echo "-- static: no bare mktemp in sync.sh --"
 mktemp_hits="$(grep -nE '\bmktemp\b' "$PROJECT_DIR/lib/sync.sh" || true)"
 assert_eq "" "$mktemp_hits" "sync.sh uses _gsa_scratch_file, not a bare mktemp" || {
     echo "    Offending lines:"
+    # shellcheck disable=SC2001  # sed indents every line; parameter expansion cannot
     echo "$mktemp_hits" | sed 's/^/      /'
 }
 

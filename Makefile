@@ -37,7 +37,7 @@ test: ## Run all tests
 	@bash tests/run-tests.sh
 
 lint: ## Run ShellCheck on all scripts
-	@shellcheck bin/git-sync-all lib/*.sh
+	@shellcheck bin/git-sync-all lib/*.sh tests/*.sh
 	@echo "ShellCheck: all clean"
 
 format: ## Check formatting with shfmt
