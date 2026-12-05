@@ -161,5 +161,24 @@ output=$(bash -c "
 " 2>&1 || true)
 assert_contains "$output" "Unknown option" "unknown flag triggers error" || true
 
+# ── Test: --init-inventory checks the Bash version first ─────────────────────
+echo ""
+echo "-- init-inventory bash guard --"
+# parse_args handles --init-inventory itself, before main() runs the Bash guard,
+# and its fallback uses a nameref. With the guard failing it must stop before
+# init_inventory is reached. Separate process because parse_args exits.
+rc=0
+output=$(bash -c "
+    source '$PROJECT_DIR/lib/core.sh'
+    source '$PROJECT_DIR/lib/config.sh'
+    source '$PROJECT_DIR/lib/cli.sh'
+    _gsa_require_bash() { return 1; }
+    init_inventory() { echo INIT_INVENTORY_CALLED; }
+    parse_args --init-inventory
+" 2>&1) || rc=$?
+assert_eq "1" "$rc" "--init-inventory exits 1 when the Bash guard fails" || true
+if [[ "$output" == *INIT_INVENTORY_CALLED* ]]; then called=true; else called=false; fi
+assert_eq "false" "$called" "--init-inventory does not reach init_inventory" || true
+
 # ── Results ──────────────────────────────────────────────────────────────────
 print_test_results
