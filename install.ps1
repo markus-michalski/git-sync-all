@@ -127,12 +127,21 @@ Install it from https://git-scm.com/download/win and run this script again.
 "@
     }
 
-    $majorVersion = (& $bash -c 'echo ${BASH_VERSINFO[0]}' 2>$null)
-    if ([string]::IsNullOrWhiteSpace($majorVersion) -or [int]$majorVersion -lt 4) {
-        Stop-WithError "Bash 4.0+ required, found version '$majorVersion' at $bash"
+    # Namerefs need Bash 4.3, the same minimum lib/core.sh enforces at startup.
+    # One call per component, without double quotes inside the argument:
+    # Windows PowerShell 5.1 mangles embedded quotes when it starts a native
+    # program, which turned a combined "major minor" output into garbage.
+    $majorVersion = ("$(& $bash -c 'echo ${BASH_VERSINFO[0]}' 2>$null)").Trim()
+    $minorVersion = ("$(& $bash -c 'echo ${BASH_VERSINFO[1]}' 2>$null)").Trim()
+    $versionOk = $false
+    if ($majorVersion -match '^\d+$' -and $minorVersion -match '^\d+$') {
+        $versionOk = ([int]$majorVersion -gt 4) -or ([int]$majorVersion -eq 4 -and [int]$minorVersion -ge 3)
+    }
+    if (-not $versionOk) {
+        Stop-WithError "Bash 4.3+ required, found version '$majorVersion.$minorVersion' at $bash"
     }
 
-    Write-Info "Using bash: $bash (version $majorVersion.x)"
+    Write-Info "Using bash: $bash (version $majorVersion.$minorVersion)"
     return $bash
 }
 

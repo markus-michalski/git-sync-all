@@ -17,12 +17,24 @@ source "$SCRIPT_DIR/test-helpers.sh"
 
 echo "=== CLI Argument Parsing Tests ==="
 
-# ── Test: --version output ───────────────────────────────────────────────────
+# ── Test: version is a single source of truth (no drift) ─────────────────────
 echo ""
 echo "-- version flag --"
-GSA_VERSION="1.0.0"
-output=$(show_version)
-assert_contains "$output" "1.0.0" "--version contains version number" || true
+
+# The GSA_VERSION constant baked into the binary is the single runtime source
+# that both --version and the startup log line read.
+bin_version=$(sed -n '/^readonly GSA_VERSION=/{s/^readonly GSA_VERSION="\([^"]*\)".*/\1/p;q}' "$PROJECT_DIR/bin/git-sync-all")
+assert_ne "" "$bin_version" "GSA_VERSION is set in bin/git-sync-all" || true
+
+# --version must print exactly that version (no hard-coded literal here).
+output=$("$PROJECT_DIR/bin/git-sync-all" --version)
+assert_eq "git-sync-all v${bin_version}" "$output" "--version prints the binary version" || true
+
+# Drift guard: the binary version must match the latest released CHANGELOG
+# entry (skips [Unreleased]). Fails when --version and the CHANGELOG diverge.
+changelog_version=$(sed -n '/^## \[[0-9]/{s/^## \[\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)\].*/\1/p;q}' "$PROJECT_DIR/CHANGELOG.md")
+assert_ne "" "$changelog_version" "CHANGELOG has a released version" || true
+assert_eq "$changelog_version" "$bin_version" "GSA_VERSION matches latest CHANGELOG version" || true
 
 # ── Test: --help output ──────────────────────────────────────────────────────
 echo ""
@@ -148,6 +160,25 @@ output=$(bash -c "
     parse_args --unknown-flag
 " 2>&1 || true)
 assert_contains "$output" "Unknown option" "unknown flag triggers error" || true
+
+# ── Test: --init-inventory checks the Bash version first ─────────────────────
+echo ""
+echo "-- init-inventory bash guard --"
+# parse_args handles --init-inventory itself, before main() runs the Bash guard,
+# and its fallback uses a nameref. With the guard failing it must stop before
+# init_inventory is reached. Separate process because parse_args exits.
+rc=0
+output=$(bash -c "
+    source '$PROJECT_DIR/lib/core.sh'
+    source '$PROJECT_DIR/lib/config.sh'
+    source '$PROJECT_DIR/lib/cli.sh'
+    _gsa_require_bash() { return 1; }
+    init_inventory() { echo INIT_INVENTORY_CALLED; }
+    parse_args --init-inventory
+" 2>&1) || rc=$?
+assert_eq "1" "$rc" "--init-inventory exits 1 when the Bash guard fails" || true
+if [[ "$output" == *INIT_INVENTORY_CALLED* ]]; then called=true; else called=false; fi
+assert_eq "false" "$called" "--init-inventory does not reach init_inventory" || true
 
 # ── Results ──────────────────────────────────────────────────────────────────
 print_test_results

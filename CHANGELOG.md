@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A config file that is owned by another user, writable by everyone, or in a directory writable by everyone now stops the run instead of being loaded. On macOS a group-writable config file or directory (without sticky bit) is refused as well. Fix with `chmod o-w` (macOS: `chmod g-w`)
 - The lock file always lives in `${XDG_STATE_HOME:-~/.local/state}/git-sync-all` (created with mode 700), instead of `$XDG_RUNTIME_DIR` or `/tmp`, so interactive and cron runs use the same lock
 - File, repository and path names are shown literally in prompts, lists and the status table
+- The minimum Bash version is now documented as 4.3 (namerefs were already in use). On an older Bash the tool stops at once with a clear message instead of an obscure runtime error (`--help` and `--version` still work), and the Windows installer checks for 4.3 as well
 
 ### Deprecated
 - Nothing yet
@@ -35,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A second instance that exits because another run is active no longer removes that run's lock file
 - Two instances that start at the same time can no longer both get the lock, also when an old lock file is left behind
 - A lock file that is a symbolic link or contains no valid PID is handled safely
+- `--version` and the startup line report the real version again instead of a stale `1.0.0`
+- The git version check no longer relies on `grep -P` (GNU-only), so it works with the BSD grep on macOS instead of reporting an empty version
 
 ### Security
 - Nothing yet

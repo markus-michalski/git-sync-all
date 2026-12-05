@@ -70,3 +70,10 @@ chore: maintenance tasks
 2. Make your changes
 3. Ensure `make check` passes (lint + format + tests)
 4. Open a PR with a clear description
+
+## Releasing
+
+The release script works from `CHANGELOG.md` and the git tags and does not touch
+the code. The release commit that adds the `## [x.y.z]` header to the changelog
+must also set `GSA_VERSION` in `bin/git-sync-all` to `x.y.z`. `tests/test-cli.sh`
+compares the two and fails while they differ.
