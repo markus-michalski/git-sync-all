@@ -124,6 +124,8 @@ _make_gh_stub "$stub_open" '1\tSome bug\n'
 RUN_PATH_PREFIX="$stub_open"
 _run_bin --issues
 assert_eq "1" "$RUN_RC" "--issues exits 1 when a repo has open issues" || true
+assert_contains "$RUN_ERR" "alpha" "--issues lists the repo with the open issue" || true
+assert_contains "$RUN_ERR" "1 of 1 repos have open issues" "--issues reports the repo count" || true
 
 stub_none="$(mktemp -d)"
 _TEST_DIRS+=("$stub_none")
@@ -131,6 +133,7 @@ _make_gh_stub "$stub_none" ''
 RUN_PATH_PREFIX="$stub_none"
 _run_bin --issues
 assert_eq "0" "$RUN_RC" "--issues exits 0 when no repo has open issues" || true
+assert_contains "$RUN_ERR" "No open issues in any of the 1 repositories" "--issues reports that nothing is open" || true
 RUN_PATH_PREFIX=""
 
 # ── default sync ─────────────────────────────────────────────────────────────
