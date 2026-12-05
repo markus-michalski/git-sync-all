@@ -17,12 +17,24 @@ source "$SCRIPT_DIR/test-helpers.sh"
 
 echo "=== CLI Argument Parsing Tests ==="
 
-# ── Test: --version output ───────────────────────────────────────────────────
+# ── Test: version is a single source of truth (no drift) ─────────────────────
 echo ""
 echo "-- version flag --"
-GSA_VERSION="1.0.0"
-output=$(show_version)
-assert_contains "$output" "1.0.0" "--version contains version number" || true
+
+# The GSA_VERSION constant baked into the binary is the single runtime source
+# that both --version and the startup log line read.
+bin_version=$(sed -n '/^readonly GSA_VERSION=/{s/^readonly GSA_VERSION="\([^"]*\)".*/\1/p;q}' "$PROJECT_DIR/bin/git-sync-all")
+assert_ne "" "$bin_version" "GSA_VERSION is set in bin/git-sync-all" || true
+
+# --version must print exactly that version (no hard-coded literal here).
+output=$("$PROJECT_DIR/bin/git-sync-all" --version)
+assert_eq "git-sync-all v${bin_version}" "$output" "--version prints the binary version" || true
+
+# Drift guard: the binary version must match the latest released CHANGELOG
+# entry (skips [Unreleased]). Fails when --version and the CHANGELOG diverge.
+changelog_version=$(sed -n '/^## \[[0-9]/{s/^## \[\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)\].*/\1/p;q}' "$PROJECT_DIR/CHANGELOG.md")
+assert_ne "" "$changelog_version" "CHANGELOG has a released version" || true
+assert_eq "$changelog_version" "$bin_version" "GSA_VERSION matches latest CHANGELOG version" || true
 
 # ── Test: --help output ──────────────────────────────────────────────────────
 echo ""
