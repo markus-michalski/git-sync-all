@@ -278,24 +278,48 @@ trap _gsa_cleanup EXIT
 trap '_gsa_on_signal 2' INT
 trap '_gsa_on_signal 15' TERM
 
+# ── Bash Version Guard ───────────────────────────────────────────────────────
+# Namerefs (local -n) are used throughout (sync_all, show_status, show_issues,
+# offer_cleanup_untracked, ...) and need Bash 4.3. Fail early with a clear
+# message instead of an obscure runtime error on 4.0-4.2. $1/$2 override the
+# detected major/minor version (for tests).
+_gsa_require_bash() {
+    local major="${1:-${BASH_VERSINFO[0]:-0}}"
+    local minor="${2:-${BASH_VERSINFO[1]:-0}}"
+
+    if [[ "$major" -lt 4 ]] || { [[ "$major" -eq 4 ]] && [[ "$minor" -lt 3 ]]; }; then
+        echo "git-sync-all requires Bash 4.3 or newer (namerefs); found ${major}.${minor} (${BASH_VERSION:-unknown})." >&2
+        return 1
+    fi
+
+    return 0
+}
+
 # ── Dependency Check ─────────────────────────────────────────────────────────
 check_dependencies() {
     if ! command -v git &>/dev/null; then
         die "Required dependency 'git' not found. Please install git."
     fi
 
-    # Check git version for --prune-tags support (requires >= 2.17)
-    local git_version_str
+    # Check git version for --prune-tags support (requires >= 2.17).
+    # Parse without `grep -P` (GNU-only): split "git version 2.43.0" on dots
+    # with parameter expansion. Also tolerates suffixes such as the macOS
+    # "git version 2.39.3 (Apple Git-146)".
+    local git_version_str git_rest git_major git_minor
     git_version_str=$(git --version)
-    local git_major git_minor
-    git_major=$(echo "$git_version_str" | grep -oP '\d+' | head -1)
-    git_minor=$(echo "$git_version_str" | grep -oP '\d+' | head -2 | tail -1)
+    git_rest="${git_version_str#*version }"
+    git_major="${git_rest%%.*}"
+    git_rest="${git_rest#*.}"
+    git_minor="${git_rest%%.*}"
 
-    if [[ "$git_major" -lt 2 ]] || { [[ "$git_major" -eq 2 ]] && [[ "$git_minor" -lt 17 ]]; }; then
-        log_warn "Git version ${git_major}.${git_minor} detected. Recommend >= 2.17 for --prune-tags support."
+    if [[ "$git_major" =~ ^[0-9]+$ ]] && [[ "$git_minor" =~ ^[0-9]+$ ]]; then
+        if [[ "$git_major" -lt 2 ]] || { [[ "$git_major" -eq 2 ]] && [[ "$git_minor" -lt 17 ]]; }; then
+            log_warn "Git version ${git_major}.${git_minor} detected. Recommend >= 2.17 for --prune-tags support."
+        fi
+        log_debug "Git version: ${git_major}.${git_minor}"
+    else
+        log_debug "Could not parse git version from: ${git_version_str}"
     fi
-
-    log_debug "Git version: ${git_major}.${git_minor}"
 }
 
 # ── Lock File ────────────────────────────────────────────────────────────────

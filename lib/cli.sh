@@ -125,6 +125,9 @@ parse_args() {
                 shift 2
                 ;;
             --init-inventory)
+                # Leaves parse_args before main()'s guard runs, and its
+                # fallback uses discover_repos (a nameref), so check here.
+                _gsa_require_bash || exit 1
                 _set_defaults 2>/dev/null || true
                 init_inventory
                 exit 0

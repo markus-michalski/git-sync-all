@@ -255,7 +255,7 @@ All machines stay in sync.
 
 ## Requirements
 
-- **Bash** 4.0+
+- **Bash** 4.3+ (namerefs; the tool aborts with a clear message on older Bash)
 - **Git** 2.17+ (for `--prune-tags` support)
 - Optional: coreutils **`timeout`** (macOS: `brew install coreutils`), needed for `SYNC_NET_TIMEOUT`
 - On Windows: **Git for Windows**, which provides both
