@@ -66,8 +66,9 @@ scan_repos_by_name() {
     local -n _srn_map=$1
     _srn_map=()
 
-    # name -> newline-separated list of every path seen for it (to spot dupes)
-    local -A _srn_all=()
+    # Paths that lost against an earlier one with the same name, kept in two
+    # parallel arrays (not a joined string, so any character in a path is safe)
+    local -a _srn_dup_names=() _srn_dup_paths=()
 
     local IFS=":"
     local base_dir
@@ -79,31 +80,30 @@ scan_repos_by_name() {
             repo_name="$(basename "$repo_dir")"
             if [[ -z "${_srn_map[$repo_name]+x}" ]]; then
                 _srn_map["$repo_name"]="$repo_dir"
-                _srn_all["$repo_name"]="$repo_dir"
             elif [[ "${_srn_map[$repo_name]}" != "$repo_dir" ]]; then
-                _srn_all["$repo_name"]+=$'\n'"$repo_dir"
+                _srn_dup_names+=("$repo_name")
+                _srn_dup_paths+=("$repo_dir")
             fi
         done < <(find "$base_dir" -maxdepth "$find_depth" \
             -type d -name ".git" -print0 2>/dev/null | sort -z)
     done
     unset IFS
 
-    # Warn about every name that appeared at more than one path
-    local name
-    for name in "${!_srn_all[@]}"; do
-        if [[ "${_srn_all[$name]}" == *$'\n'* ]]; then
-            log_warn "Duplicate repository name '$(_safe_text "$name")' at more than one path; using the first and ignoring the rest:"
-            local path first=true
-            while IFS= read -r path; do
-                [[ -z "$path" ]] && continue
-                if [[ "$first" == "true" ]]; then
-                    log_warn "    $(_safe_text "$path") (used)"
-                    first=false
-                else
-                    log_warn "    $(_safe_text "$path") (ignored)"
-                fi
-            done <<<"${_srn_all[$name]}"
-        fi
+    # Warn once per duplicated name, listing the used path and every ignored
+    # one. Shown even with --quiet: an ignored repo is not progress chatter.
+    local -A _srn_shown=()
+    local i j name
+    for i in "${!_srn_dup_names[@]}"; do
+        name="${_srn_dup_names[$i]}"
+        [[ -n "${_srn_shown[$name]+x}" ]] && continue
+        _srn_shown["$name"]=1
+        log_warn_always "Duplicate repository name '$(_safe_text "$name")' at more than one path; using the first and ignoring the rest:"
+        log_warn_always "    $(_safe_text "${_srn_map[$name]}") (used)"
+        for j in "${!_srn_dup_names[@]}"; do
+            if [[ "${_srn_dup_names[$j]}" == "$name" ]]; then
+                log_warn_always "    $(_safe_text "${_srn_dup_paths[$j]}") (ignored)"
+            fi
+        done
     done
 
     log_debug "Scanned ${#_srn_map[@]} repositories by name"

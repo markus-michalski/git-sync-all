@@ -30,7 +30,8 @@ GSA_SCRIPT_DIR="$(_gsa_resolve_dir)"
 readonly GSA_SCRIPT_DIR
 readonly GSA_LIB_DIR="${GSA_SCRIPT_DIR}/lib"
 
-# Source all libraries
+# Source all libraries. Strict mode is not on yet (gsa_init turns it on in
+# main()), so top-level library code must not rely on `set -euo pipefail`.
 for _gsa_lib in core config cli repo-discovery git-ops sync inventory issues; do
     # shellcheck source=/dev/null
     source "${GSA_LIB_DIR}/${_gsa_lib}.sh"

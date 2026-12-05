@@ -98,6 +98,12 @@ log_warn() {
     return 0
 }
 
+# Warning that must not disappear in quiet mode (a data-integrity notice, not
+# progress chatter), e.g. a repository that would be silently ignored.
+log_warn_always() {
+    printf '%b[WARN]%b  %s\n' "${YELLOW:-}" "${NC:-}" "$1" >&2
+}
+
 log_info() {
     [[ "${SYNC_VERBOSITY:-1}" -ge 1 ]] && echo -e "${BLUE}[INFO]${NC}  $1" >&2
     return 0

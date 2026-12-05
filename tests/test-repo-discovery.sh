@@ -185,6 +185,75 @@ uniq_warn=$(SYNC_VERBOSITY=1 scan_repos_by_name uniq_map 2>&1 >/dev/null) || tru
 assert_eq "no" "$([[ "$uniq_warn" == *"Duplicate"* ]] && echo yes || echo no)" \
     "no duplicate warning for unique names" || true
 
+# ── Test: first base dir wins across several base dirs (#18) ──────────────────
+echo ""
+echo "-- scan_repos_by_name: first base dir wins --"
+
+multi_a=$(mktemp -d)
+multi_b=$(mktemp -d)
+_TEST_DIRS+=("$multi_a" "$multi_b")
+create_single_mock_repo "$multi_a" "shared"
+create_single_mock_repo "$multi_b" "shared"
+
+declare -A multi_map=()
+SYNC_BASE_DIRS="$multi_b:$multi_a"
+SYNC_SCAN_DEPTH=2
+multi_warn=$(SYNC_VERBOSITY=1 scan_repos_by_name multi_map 2>&1 >/dev/null) || true
+scan_repos_by_name multi_map 2>/dev/null
+assert_eq "$multi_b/shared" "${multi_map[shared]:-}" "the repo in the first base dir wins" || true
+assert_contains "$multi_warn" "$multi_b/shared (used)" "the warning marks the first base dir's path as used" || true
+assert_contains "$multi_warn" "$multi_a/shared (ignored)" "the warning marks the later base dir's path as ignored" || true
+
+# ── Test: three copies give one warning with both ignored paths (#18) ─────────
+echo ""
+echo "-- scan_repos_by_name: one warning per name --"
+
+tri_dir=$(mktemp -d)
+_TEST_DIRS+=("$tri_dir")
+mkdir -p "$tri_dir/a" "$tri_dir/b" "$tri_dir/c"
+create_single_mock_repo "$tri_dir/a" "triple"
+create_single_mock_repo "$tri_dir/b" "triple"
+create_single_mock_repo "$tri_dir/c" "triple"
+
+declare -A tri_map=()
+SYNC_BASE_DIRS="$tri_dir"
+SYNC_SCAN_DEPTH=3
+tri_warn=$(SYNC_VERBOSITY=1 scan_repos_by_name tri_map 2>&1 >/dev/null) || true
+assert_eq "1" "$(grep -c 'Duplicate repository name' <<<"$tri_warn")" "a name with three copies is reported once" || true
+assert_contains "$tri_warn" "$tri_dir/b/triple (ignored)" "the second copy is listed as ignored" || true
+assert_contains "$tri_warn" "$tri_dir/c/triple (ignored)" "the third copy is listed as ignored" || true
+
+# ── Test: a newline in a path does not break the duplicate list (#18) ─────────
+echo ""
+echo "-- scan_repos_by_name: path with a newline --"
+
+nl_dir=$(mktemp -d)
+_TEST_DIRS+=("$nl_dir")
+nl_path=$'odd\nname'
+mkdir -p "$nl_dir/x/$nl_path" "$nl_dir/y"
+create_single_mock_repo "$nl_dir/x" "nlrepo"
+create_single_mock_repo "$nl_dir/y" "nlrepo"
+# A single-copy repo whose directory name holds a newline must not look
+# like a duplicate of anything.
+create_single_mock_repo "$nl_dir/x/$nl_path" "solo"
+
+declare -A nl_map=()
+SYNC_BASE_DIRS="$nl_dir"
+SYNC_SCAN_DEPTH=4
+nl_warn=$(SYNC_VERBOSITY=1 scan_repos_by_name nl_map 2>&1 >/dev/null) || true
+assert_eq "1" "$(grep -c 'Duplicate repository name' <<<"$nl_warn")" "only the real duplicate is reported" || true
+assert_eq "no" "$([[ "$nl_warn" == *"solo"* ]] && echo yes || echo no)" "a repo under a newline directory is not flagged" || true
+
+# ── Test: the warning survives quiet mode (#18) ───────────────────────────────
+echo ""
+echo "-- scan_repos_by_name: warning in quiet mode --"
+
+declare -A quiet_map=()
+SYNC_BASE_DIRS="$dup_dir"
+SYNC_SCAN_DEPTH=3
+quiet_warn=$(SYNC_VERBOSITY=0 scan_repos_by_name quiet_map 2>&1 >/dev/null) || true
+assert_contains "$quiet_warn" "Duplicate repository name" "the duplicate warning is shown at SYNC_VERBOSITY=0" || true
+
 # ── Cleanup ──────────────────────────────────────────────────────────────────
 cleanup_all
 print_test_results
