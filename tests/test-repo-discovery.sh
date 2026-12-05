@@ -223,26 +223,36 @@ assert_eq "1" "$(grep -c 'Duplicate repository name' <<<"$tri_warn")" "a name wi
 assert_contains "$tri_warn" "$tri_dir/b/triple (ignored)" "the second copy is listed as ignored" || true
 assert_contains "$tri_warn" "$tri_dir/c/triple (ignored)" "the third copy is listed as ignored" || true
 
+# Newlines and backslashes cannot be part of a directory name in Git Bash on Windows
+_odd_names=true
+case "${OSTYPE:-}" in
+    msys* | cygwin* | win32*) _odd_names=false ;;
+esac
+
 # ── Test: a newline in a path does not break the duplicate list (#18) ─────────
 echo ""
 echo "-- scan_repos_by_name: path with a newline --"
 
-nl_dir=$(mktemp -d)
-_TEST_DIRS+=("$nl_dir")
-nl_path=$'odd\nname'
-mkdir -p "$nl_dir/x/$nl_path" "$nl_dir/y"
-create_single_mock_repo "$nl_dir/x" "nlrepo"
-create_single_mock_repo "$nl_dir/y" "nlrepo"
-# A single-copy repo whose directory name holds a newline must not look
-# like a duplicate of anything.
-create_single_mock_repo "$nl_dir/x/$nl_path" "solo"
+if [[ "$_odd_names" == "true" ]]; then
+    nl_dir=$(mktemp -d)
+    _TEST_DIRS+=("$nl_dir")
+    nl_path=$'odd\nname'
+    mkdir -p "$nl_dir/x/$nl_path" "$nl_dir/y"
+    create_single_mock_repo "$nl_dir/x" "nlrepo"
+    create_single_mock_repo "$nl_dir/y" "nlrepo"
+    # A single-copy repo whose directory name holds a newline must not look
+    # like a duplicate of anything.
+    create_single_mock_repo "$nl_dir/x/$nl_path" "solo"
 
-declare -A nl_map=()
-SYNC_BASE_DIRS="$nl_dir"
-SYNC_SCAN_DEPTH=4
-nl_warn=$(SYNC_VERBOSITY=1 scan_repos_by_name nl_map 2>&1 >/dev/null) || true
-assert_eq "1" "$(grep -c 'Duplicate repository name' <<<"$nl_warn")" "only the real duplicate is reported" || true
-assert_eq "no" "$([[ "$nl_warn" == *"solo"* ]] && echo yes || echo no)" "a repo under a newline directory is not flagged" || true
+    declare -A nl_map=()
+    SYNC_BASE_DIRS="$nl_dir"
+    SYNC_SCAN_DEPTH=4
+    nl_warn=$(SYNC_VERBOSITY=1 scan_repos_by_name nl_map 2>&1 >/dev/null) || true
+    assert_eq "1" "$(grep -c 'Duplicate repository name' <<<"$nl_warn")" "only the real duplicate is reported" || true
+    assert_eq "no" "$([[ "$nl_warn" == *"solo"* ]] && echo yes || echo no)" "a repo under a newline directory is not flagged" || true
+else
+    echo "  SKIP directory names with a newline are not possible on Windows"
+fi
 
 # ── Test: the warning survives quiet mode (#18) ───────────────────────────────
 echo ""
@@ -258,18 +268,22 @@ assert_contains "$quiet_warn" "Duplicate repository name" "the duplicate warning
 echo ""
 echo "-- scan_repos_by_name: backslash in a path --"
 
-bs_dir=$(mktemp -d)
-_TEST_DIRS+=("$bs_dir")
-mkdir -p "$bs_dir/a" "$bs_dir/b"
-create_single_mock_repo "$bs_dir/a" 'with\back'
-create_single_mock_repo "$bs_dir/b" 'with\back'
+if [[ "$_odd_names" == "true" ]]; then
+    bs_dir=$(mktemp -d)
+    _TEST_DIRS+=("$bs_dir")
+    mkdir -p "$bs_dir/a" "$bs_dir/b"
+    create_single_mock_repo "$bs_dir/a" 'with\back'
+    create_single_mock_repo "$bs_dir/b" 'with\back'
 
-declare -A bs_map=()
-SYNC_BASE_DIRS="$bs_dir"
-SYNC_SCAN_DEPTH=3
-bs_warn=$(SYNC_VERBOSITY=1 scan_repos_by_name bs_map 2>&1 >/dev/null) || true
-assert_contains "$bs_warn" "$bs_dir/a/with\\back (used)" "the used path shows its single backslash" || true
-assert_contains "$bs_warn" "$bs_dir/b/with\\back (ignored)" "the ignored path shows its single backslash" || true
+    declare -A bs_map=()
+    SYNC_BASE_DIRS="$bs_dir"
+    SYNC_SCAN_DEPTH=3
+    bs_warn=$(SYNC_VERBOSITY=1 scan_repos_by_name bs_map 2>&1 >/dev/null) || true
+    assert_contains "$bs_warn" "$bs_dir/a/with\\back (used)" "the used path shows its single backslash" || true
+    assert_contains "$bs_warn" "$bs_dir/b/with\\back (ignored)" "the ignored path shows its single backslash" || true
+else
+    echo "  SKIP a backslash is a path separator on Windows"
+fi
 
 # ── Cleanup ──────────────────────────────────────────────────────────────────
 cleanup_all

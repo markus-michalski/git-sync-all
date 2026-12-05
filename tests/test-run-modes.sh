@@ -42,7 +42,9 @@ _make_home() {
 _run_bin() {
     local err="$RUN_HOME/stderr.txt"
     RUN_RC=0
-    env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME HOME="$RUN_HOME" \
+    # CI runners export XDG_CONFIG_HOME, which would point at the real config
+    env -u XDG_RUNTIME_DIR -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u XDG_DATA_HOME \
+        -u XDG_CACHE_HOME HOME="$RUN_HOME" \
         PATH="${RUN_PATH_PREFIX:+$RUN_PATH_PREFIX:}$PATH" \
         SYNC_BASE_DIRS="$RUN_BASE" SYNC_SCAN_DEPTH=3 SYNC_AUTO_CONFIRM=false \
         "$BIN" "$@" </dev/null >/dev/null 2>"$err" || RUN_RC=$?
