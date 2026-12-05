@@ -128,6 +128,63 @@ local_repos=()
 discover_repos local_repos
 assert_eq "1" "${#local_repos[@]}" "depth 3 finds deep repos" || true
 
+# ── Test: scan_repos_by_name builds a name -> path map (#18) ─────────────────
+echo ""
+echo "-- scan_repos_by_name: name to path map --"
+
+map_dir=$(mktemp -d)
+_TEST_DIRS+=("$map_dir")
+create_single_mock_repo "$map_dir" "alpha"
+create_single_mock_repo "$map_dir" "beta"
+
+SYNC_BASE_DIRS="$map_dir"
+SYNC_SCAN_DEPTH=2
+SYNC_EXCLUDE=""
+SYNC_INCLUDE=""
+
+declare -A name_map=()
+scan_repos_by_name name_map 2>/dev/null
+assert_eq "2" "${#name_map[@]}" "maps both repos by name" || true
+assert_eq "$map_dir/alpha" "${name_map[alpha]:-}" "alpha maps to its path" || true
+assert_eq "$map_dir/beta" "${name_map[beta]:-}" "beta maps to its path" || true
+assert_eq "" "${name_map[missing]:-}" "an unknown name is absent from the map" || true
+
+# ── Test: scan_repos_by_name warns about duplicate basenames (#18) ───────────
+echo ""
+echo "-- scan_repos_by_name: duplicate name warning --"
+
+dup_dir=$(mktemp -d)
+_TEST_DIRS+=("$dup_dir")
+mkdir -p "$dup_dir/x" "$dup_dir/y"
+create_single_mock_repo "$dup_dir/x" "dup"
+create_single_mock_repo "$dup_dir/y" "dup"
+
+SYNC_BASE_DIRS="$dup_dir"
+SYNC_SCAN_DEPTH=3
+
+# Map result (own call, so the nameref reaches this scope)
+declare -A dup_map=()
+scan_repos_by_name dup_map 2>/dev/null
+assert_eq "1" "${#dup_map[@]}" "a duplicate name collapses to a single entry" || true
+assert_eq "$dup_dir/x/dup" "${dup_map[dup]:-}" "the first-found path wins" || true
+
+# Warning text (separate call with verbosity on; stderr only)
+dup_warn=$(SYNC_VERBOSITY=1 scan_repos_by_name dup_map 2>&1 >/dev/null) || true
+assert_contains "$dup_warn" "Duplicate repository name" "warns about the duplicate name" || true
+assert_contains "$dup_warn" "dup" "the warning names the duplicate" || true
+assert_contains "$dup_warn" "$dup_dir/y/dup" "the warning lists the ignored path" || true
+
+# ── Test: no duplicate warning when names are unique (#18) ────────────────────
+echo ""
+echo "-- scan_repos_by_name: no false warning --"
+
+declare -A uniq_map=()
+SYNC_BASE_DIRS="$map_dir"
+SYNC_SCAN_DEPTH=2
+uniq_warn=$(SYNC_VERBOSITY=1 scan_repos_by_name uniq_map 2>&1 >/dev/null) || true
+assert_eq "no" "$([[ "$uniq_warn" == *"Duplicate"* ]] && echo yes || echo no)" \
+    "no duplicate warning for unique names" || true
+
 # ── Cleanup ──────────────────────────────────────────────────────────────────
 cleanup_all
 print_test_results

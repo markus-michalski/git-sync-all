@@ -209,7 +209,7 @@ _stash_pull_pop() {
 
     log_info "  Pulling from remote..."
     local pull_stderr
-    pull_stderr=$(mktemp)
+    pull_stderr=$(_gsa_scratch_file)
     if ! pull_changes "$repo_path" >/dev/null 2>"$pull_stderr"; then
         log_error "  Pull failed"
         [[ -s "$pull_stderr" ]] && sed 's/^/    /' "$pull_stderr" >&2
@@ -229,7 +229,7 @@ _stash_pull_pop() {
 
     log_info "  Restoring stashed changes..."
     local pop_stderr
-    pop_stderr=$(mktemp)
+    pop_stderr=$(_gsa_scratch_file)
     if stash_pop "$repo_path" >/dev/null 2>"$pop_stderr"; then
         rm -f "$pop_stderr"
         log_ok "  Stash restored"
@@ -279,7 +279,7 @@ sync_repository() {
     # not fail the repo, but its reason is surfaced instead of hidden at debug.
     if [[ "${SYNC_TAGS:-true}" == "true" ]]; then
         local tags_stderr
-        tags_stderr=$(mktemp)
+        tags_stderr=$(_gsa_scratch_file)
         if ! sync_tags "$repo_path" >/dev/null 2>"$tags_stderr"; then
             log_warn "  Tag sync failed (non-critical)"
             [[ -s "$tags_stderr" ]] && sed 's/^/    /' "$tags_stderr" >&2
@@ -300,7 +300,7 @@ sync_repository() {
 
     if [[ "${NO_PULL:-false}" != "true" ]]; then
         local fetch_stderr
-        fetch_stderr=$(mktemp)
+        fetch_stderr=$(_gsa_scratch_file)
         if fetch_remote "$repo_path" >/dev/null 2>"$fetch_stderr"; then
             rm -f "$fetch_stderr"
             if has_unpulled_commits_local "$repo_path"; then
@@ -442,7 +442,7 @@ sync_repository() {
 
             log_info "  Pulling from remote..."
             local pull_stderr
-            pull_stderr=$(mktemp)
+            pull_stderr=$(_gsa_scratch_file)
             if pull_changes "$repo_path" >/dev/null 2>"$pull_stderr"; then
                 rm -f "$pull_stderr"
                 log_ok "  Pulled successfully"
@@ -469,7 +469,7 @@ sync_repository() {
 
             log_info "  Pushing to remote..."
             local push_stderr
-            push_stderr=$(mktemp)
+            push_stderr=$(_gsa_scratch_file)
             if push_commits "$repo_path" >/dev/null 2>"$push_stderr"; then
                 rm -f "$push_stderr"
                 log_ok "  Pushed successfully"

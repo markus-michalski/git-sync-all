@@ -90,8 +90,13 @@ run_verify() {
         return 0
     fi
 
+    # One disk scan, shared by the missing-repo check and the untracked check.
+    # It also emits the duplicate-name warning once for the whole verify run.
+    local -A disk_repos=()
+    scan_repos_by_name disk_repos
+
     local verify_stats
-    verify_stats=$(verify_inventory inv_repos)
+    verify_stats=$(verify_inventory inv_repos disk_repos)
 
     local verify_missing
     verify_missing=$(echo "$verify_stats" | cut -d: -f3)
@@ -109,7 +114,7 @@ run_verify() {
     done
 
     local -a untracked_repos=()
-    find_untracked_repos untracked_repos all_inv_repos
+    find_untracked_repos untracked_repos all_inv_repos disk_repos
 
     if [[ ${#untracked_repos[@]} -gt 0 ]]; then
         local cleanup_stats

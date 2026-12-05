@@ -19,29 +19,35 @@ _GSA_CORE_LOADED=1
 # ── Global State ─────────────────────────────────────────────────────────────
 declare -a _GSA_TEMP_FILES=()
 GSA_LOCK_FILE=""
+# Run scratch directory (set by setup_environment). Short-lived files go here so
+# the EXIT cleanup removes them even when they are created in a subshell.
+GSA_SCRATCH_DIR=""
 DRY_RUN="${DRY_RUN:-false}"
 
 # ── Temp File Management ─────────────────────────────────────────────────────
 
-# Register a temp file/dir for automatic cleanup on exit
+# Register a path for removal by the EXIT cleanup. Call it in the main shell: a
+# registration made inside a command substitution (x=$(...)) or any subshell
+# lands in that subshell's copy of the array, which the EXIT trap never sees, so
+# the path would leak. Hence the "x=$(mktemp); register_temp x" pattern rather
+# than a helper that both creates and echoes.
 register_temp() {
     _GSA_TEMP_FILES+=("$1")
 }
 
-# Create and register a temp file
-make_temp_file() {
-    local tmp
-    tmp=$(mktemp)
-    register_temp "$tmp"
-    echo "$tmp"
-}
-
-# Create and register a temp directory
-make_temp_dir() {
-    local tmp
-    tmp=$(mktemp -d)
-    register_temp "$tmp"
-    echo "$tmp"
+# Create a short-lived scratch file (for capturing a command's stderr, say).
+# During a run it lives in the run scratch directory, which is registered once in
+# the main shell, so an aborted run's EXIT cleanup removes the directory and
+# everything in it — even files a command-substitution subshell created, where
+# per-file registration would not reach the parent. Without a scratch directory
+# (functions called directly in tests) it is a plain temp file; callers remove
+# it on every normal path, and no run is in progress to abort.
+_gsa_scratch_file() {
+    if [[ -n "${GSA_SCRATCH_DIR:-}" ]]; then
+        mktemp "${GSA_SCRATCH_DIR}/scratch.XXXXXX"
+    else
+        mktemp
+    fi
 }
 
 # ── Colors ───────────────────────────────────────────────────────────────────
@@ -596,4 +602,8 @@ setup_environment() {
     setup_colors
     check_dependencies
     acquire_lock
+    # One scratch directory for the whole run. Registered here, in the main
+    # shell, so the EXIT cleanup removes it (and any scratch file left in it).
+    GSA_SCRATCH_DIR="$(mktemp -d)"
+    register_temp "$GSA_SCRATCH_DIR"
 }

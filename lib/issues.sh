@@ -71,15 +71,18 @@ show_issues() {
     local total_issues=0
     local skipped=0
 
+    # Resolve repo paths from one disk scan instead of re-scanning per repo.
+    local -A _issue_disk=()
+    scan_repos_by_name _issue_disk
+
     # Table header
     printf '%b%-35s %s%b\n' "${BOLD:-}" "REPOSITORY" "OPEN ISSUES" "${NC:-}" >&2
     printf '%s\n' "$(printf -- '-%.0s' {1..50})" >&2
 
     local repo_name
     for repo_name in "${_issue_repos[@]}"; do
-        # Find repo path on disk
-        local repo_path=""
-        repo_path=$(_find_repo_path "$repo_name")
+        # Resolve the repo path from the pre-built scan map
+        local repo_path="${_issue_disk[$repo_name]:-}"
 
         if [[ -z "$repo_path" ]]; then
             printf '%-35s %b%s%b\n' "$(_strip_ctrl "$repo_name")" "${YELLOW:-}" "not found" "${NC:-}" >&2
@@ -133,29 +136,4 @@ show_issues() {
     fi
 
     echo "${total}:${repos_with_issues}:${total_issues}:${skipped}"
-}
-
-# ── Find Repo Path on Disk ─────────────────────────────────────────────────
-# Searches SYNC_BASE_DIRS for a repo directory by name.
-_find_repo_path() {
-    local repo_name="$1"
-
-    local IFS=":"
-    local base_dir
-    for base_dir in $SYNC_BASE_DIRS; do
-        local find_depth=$((SYNC_SCAN_DEPTH + 1))
-        while IFS= read -r -d '' git_dir; do
-            local found_dir
-            found_dir="$(dirname "$git_dir")"
-            local found_name
-            found_name="$(basename "$found_dir")"
-            if [[ "$found_name" == "$repo_name" ]]; then
-                echo "$found_dir"
-                return 0
-            fi
-        done < <(find "$base_dir" -maxdepth "$find_depth" \
-            -type d -name ".git" -print0 2>/dev/null)
-    done
-
-    return 1
 }

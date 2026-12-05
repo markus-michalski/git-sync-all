@@ -323,6 +323,55 @@ test_verify_shows_gh_clone_hint() {
 }
 test_verify_shows_gh_clone_hint
 
+test_verify_with_prescanned_map() {
+    local test_dir
+    test_dir=$(mktemp -d)
+    _TEST_DIRS+=("$test_dir")
+
+    create_single_mock_repo "$test_dir" "repo-alpha"
+
+    SYNC_BASE_DIRS="$test_dir"
+    SYNC_SCAN_DEPTH=2
+
+    # Pre-scan once, then hand the map to verify_inventory (the run_verify path).
+    local -A disk=()
+    scan_repos_by_name disk 2>/dev/null
+
+    local -a expected_repos=("repo-alpha" "repo-missing")
+    local stats
+    stats=$(verify_inventory expected_repos disk 2>/dev/null)
+
+    local exp found miss
+    IFS=':' read -r exp found miss <<<"$stats"
+    assert_eq "2" "$exp" "prescanned map: expected count is 2"
+    assert_eq "1" "$found" "prescanned map: found count is 1"
+    assert_eq "1" "$miss" "prescanned map: missing count is 1"
+}
+test_verify_with_prescanned_map
+
+test_untracked_with_prescanned_map() {
+    local test_dir
+    test_dir=$(mktemp -d)
+    _TEST_DIRS+=("$test_dir")
+
+    create_single_mock_repo "$test_dir" "repo-listed"
+    create_single_mock_repo "$test_dir" "repo-extra"
+
+    SYNC_BASE_DIRS="$test_dir"
+    SYNC_SCAN_DEPTH=2
+
+    local -A disk=()
+    scan_repos_by_name disk 2>/dev/null
+
+    local -a inv_repos=("repo-listed")
+    local -a untracked=()
+    find_untracked_repos untracked inv_repos disk
+
+    assert_eq "1" "${#untracked[@]}" "prescanned map: finds the one untracked repo"
+    assert_eq "$test_dir/repo-extra" "${untracked[0]}" "prescanned map: reports its path"
+}
+test_untracked_with_prescanned_map
+
 test_verify_empty_list() {
     local test_dir
     test_dir=$(mktemp -d)

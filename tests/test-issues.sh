@@ -14,6 +14,7 @@ PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 
 source "$PROJECT_DIR/lib/core.sh"
 source "$PROJECT_DIR/lib/config.sh"
+source "$PROJECT_DIR/lib/repo-discovery.sh"
 source "$PROJECT_DIR/lib/issues.sh"
 source "$SCRIPT_DIR/test-helpers.sh"
 
@@ -84,16 +85,19 @@ nogit_rc=0
 _get_github_repo "$base/not-github" >/dev/null || nogit_rc=$?
 assert_ne "0" "$nogit_rc" "non-github remote yields no owner/repo" || true
 
-# ── _find_repo_path ──────────────────────────────────────────────────────────
+# ── repo lookup on disk ──────────────────────────────────────────────────────
+# show_issues now resolves repo paths from a single scan_repos_by_name map
+# instead of scanning the disk once per inventory entry. The map itself is
+# covered in test-repo-discovery.sh; here we check it resolves the issues repos.
 echo ""
-echo "-- _find_repo_path --"
+echo "-- disk lookup via scan_repos_by_name --"
 
-assert_eq "$base/has-issues" "$(_find_repo_path "has-issues")" \
-    "finds a repo directory by name under the base dirs" || true
-
-missing_rc=0
-_find_repo_path "does-not-exist" >/dev/null || missing_rc=$?
-assert_ne "0" "$missing_rc" "returns non-zero when the repo is not on disk" || true
+declare -A _disk=()
+scan_repos_by_name _disk 2>/dev/null
+assert_eq "$base/has-issues" "${_disk[has-issues]:-}" \
+    "scan maps a repo directory by name under the base dirs" || true
+assert_eq "" "${_disk[does-not-exist]:-}" \
+    "a repo that is not on disk is absent from the map" || true
 
 # ── _query_issues (gh mock) ──────────────────────────────────────────────────
 echo ""

@@ -49,6 +49,66 @@ discover_repos() {
     log_info "Found ${#_result[@]} repositories"
 }
 
+# ── Scan Repos by Name ───────────────────────────────────────────────────────
+# Scans SYNC_BASE_DIRS once and fills the named associative array with a
+# repo-name -> path map (no include/exclude filtering, no remote check — callers
+# that need those use discover_repos). Scanning once and reusing the map avoids
+# re-walking the disk for every lookup.
+#
+# The map is keyed by directory basename. When the same basename is found at
+# more than one path, the first one (base-dir order, then sorted within a dir)
+# wins and a clear warning lists the paths that are ignored, so a silent
+# overwrite can no longer hide a repo.
+#
+# Args:
+#   $1 - nameref: output associative array (name -> path)
+scan_repos_by_name() {
+    local -n _srn_map=$1
+    _srn_map=()
+
+    # name -> newline-separated list of every path seen for it (to spot dupes)
+    local -A _srn_all=()
+
+    local IFS=":"
+    local base_dir
+    for base_dir in $SYNC_BASE_DIRS; do
+        local find_depth=$((SYNC_SCAN_DEPTH + 1))
+        while IFS= read -r -d '' git_dir; do
+            local repo_dir repo_name
+            repo_dir="$(dirname "$git_dir")"
+            repo_name="$(basename "$repo_dir")"
+            if [[ -z "${_srn_map[$repo_name]+x}" ]]; then
+                _srn_map["$repo_name"]="$repo_dir"
+                _srn_all["$repo_name"]="$repo_dir"
+            elif [[ "${_srn_map[$repo_name]}" != "$repo_dir" ]]; then
+                _srn_all["$repo_name"]+=$'\n'"$repo_dir"
+            fi
+        done < <(find "$base_dir" -maxdepth "$find_depth" \
+            -type d -name ".git" -print0 2>/dev/null | sort -z)
+    done
+    unset IFS
+
+    # Warn about every name that appeared at more than one path
+    local name
+    for name in "${!_srn_all[@]}"; do
+        if [[ "${_srn_all[$name]}" == *$'\n'* ]]; then
+            log_warn "Duplicate repository name '$(_safe_text "$name")' at more than one path; using the first and ignoring the rest:"
+            local path first=true
+            while IFS= read -r path; do
+                [[ -z "$path" ]] && continue
+                if [[ "$first" == "true" ]]; then
+                    log_warn "    $(_safe_text "$path") (used)"
+                    first=false
+                else
+                    log_warn "    $(_safe_text "$path") (ignored)"
+                fi
+            done <<<"${_srn_all[$name]}"
+        fi
+    done
+
+    log_debug "Scanned ${#_srn_map[@]} repositories by name"
+}
+
 # ── Filter Logic ─────────────────────────────────────────────────────────────
 
 # Returns 0 (true) if repo should be skipped

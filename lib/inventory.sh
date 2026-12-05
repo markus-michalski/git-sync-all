@@ -134,6 +134,11 @@ _get_github_username() {
 # Checks that all repos from inventory exist as directories containing .git.
 # Searches across all SYNC_BASE_DIRS.
 #
+# Args:
+#   $1 - nameref: inventory repo names to check
+#   $2 - optional nameref: a pre-scanned name->path map (from scan_repos_by_name).
+#        When omitted the disk is scanned here.
+#
 # Returns stats string: "expected:found:missing"
 # Prints missing repos to stderr.
 verify_inventory() {
@@ -143,29 +148,18 @@ verify_inventory() {
     local missing=0
     local -a missing_repos=()
 
-    # Build lookup of discovered repo names from all base dirs
-    local -A existing_repos=()
-    local IFS=":"
-    local base_dir
-    for base_dir in $SYNC_BASE_DIRS; do
-        local find_depth=$((SYNC_SCAN_DEPTH + 1))
-        while IFS= read -r -d '' git_dir; do
-            local repo_dir
-            repo_dir="$(dirname "$git_dir")"
-            local repo_name
-            repo_name="$(basename "$repo_dir")"
-            existing_repos["$repo_name"]="$repo_dir"
-        done < <(find "$base_dir" -maxdepth "$find_depth" \
-            -type d -name ".git" -print0 2>/dev/null)
-    done
-    unset IFS
+    # Repos on disk, by name. Reuse the caller's pre-scanned map ($2) when given,
+    # otherwise scan once here.
+    local -A _vi_scanned=()
+    [[ -z "${2:-}" ]] && scan_repos_by_name _vi_scanned
+    local -n _vi_disk="${2:-_vi_scanned}"
 
     # Check each expected repo
     local repo
     for repo in "${_verify_repos[@]}"; do
-        if [[ -n "${existing_repos[$repo]+x}" ]]; then
+        if [[ -n "${_vi_disk[$repo]+x}" ]]; then
             found=$((found + 1))
-            log_ok "  $(_safe_text "$repo") → $(_safe_text "${existing_repos[$repo]}")"
+            log_ok "  $(_safe_text "$repo") → $(_safe_text "${_vi_disk[$repo]}")"
         else
             missing=$((missing + 1))
             missing_repos+=("$repo")
@@ -221,6 +215,8 @@ verify_inventory() {
 # Args:
 #   $1 - nameref: output array for untracked repo paths
 #   $2 - nameref: inventory repo names array
+#   $3 - optional nameref: a pre-scanned name->path map (from scan_repos_by_name).
+#        When omitted the disk is scanned here.
 find_untracked_repos() {
     local -n _untracked_result=$1
     local -n _inv_repos=$2
@@ -233,28 +229,17 @@ find_untracked_repos() {
         inv_lookup["$repo"]=1
     done
 
-    # Discover all repos on disk
-    local -A existing_repos=()
-    local IFS=":"
-    local base_dir
-    for base_dir in $SYNC_BASE_DIRS; do
-        local find_depth=$((SYNC_SCAN_DEPTH + 1))
-        while IFS= read -r -d '' git_dir; do
-            local repo_dir
-            repo_dir="$(dirname "$git_dir")"
-            local repo_name
-            repo_name="$(basename "$repo_dir")"
-            existing_repos["$repo_name"]="$repo_dir"
-        done < <(find "$base_dir" -maxdepth "$find_depth" \
-            -type d -name ".git" -print0 2>/dev/null)
-    done
-    unset IFS
+    # Repos on disk, by name. Reuse the caller's pre-scanned map ($3) when given,
+    # otherwise scan once here.
+    local -A _fu_scanned=()
+    [[ -z "${3:-}" ]] && scan_repos_by_name _fu_scanned
+    local -n _fu_disk="${3:-_fu_scanned}"
 
     # Find repos on disk not in inventory
     local name
-    for name in "${!existing_repos[@]}"; do
+    for name in "${!_fu_disk[@]}"; do
         if [[ -z "${inv_lookup[$name]+x}" ]]; then
-            _untracked_result+=("${existing_repos[$name]}")
+            _untracked_result+=("${_fu_disk[$name]}")
         fi
     done
 
