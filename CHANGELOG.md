@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nothing yet
 
 ### Fixed
-- Nothing yet
+- `--version` and the startup log reported 1.3.1 in the 1.4.0 release
 
 ### Security
 - Nothing yet
