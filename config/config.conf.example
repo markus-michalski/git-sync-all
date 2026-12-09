@@ -2,7 +2,9 @@
 # Copy to ~/.config/git-sync-all/config.conf
 #
 # All settings are optional. Defaults are shown in comments.
-# Environment variables and CLI flags override these values.
+# A variable set in this file wins over the environment and over the CLI flags
+# --yes, --no-tags, --no-color and --conflict-strategy. Comment out a line to let
+# the environment or the flag decide.
 
 # ── Repository Discovery ────────────────────────────────────────────────────
 
