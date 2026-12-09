@@ -76,4 +76,6 @@ chore: maintenance tasks
 The release script works from `CHANGELOG.md` and the git tags and does not touch
 the code. The release commit that adds the `## [x.y.z]` header to the changelog
 must also set `GSA_VERSION` in `bin/git-sync-all` to `x.y.z`. `tests/test-cli.sh`
-compares the two and fails while they differ.
+compares the two and fails while they differ. Run `make check` on the release
+commit before tagging it: otherwise a missed bump only shows up in CI after the
+tag is already pushed.
